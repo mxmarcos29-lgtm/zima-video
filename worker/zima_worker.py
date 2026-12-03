@@ -124,6 +124,28 @@ def check_connection(cfg, server, token):
 SESSION = requests.Session()
 
 
+def crop_jpg(crop):
+    """Recorte guardado já em JPEG (~6 KB em vez de ~77 KB por rosto enquanto o vídeo é analisado)."""
+    if crop is None:
+        return None
+    return cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+
+
+_mem_check = [0.0, False]
+def mem_tight():
+    """True quando a memória do PC está quase cheia (o ajudante se segura para não deixar o PC lento)."""
+    now = time.time()
+    if now - _mem_check[0] > 2:
+        _mem_check[0] = now
+        try:
+            import psutil
+            vm = psutil.virtual_memory()
+            _mem_check[1] = vm.percent >= 85 or vm.available < 2 * 1024 ** 3
+        except Exception:
+            _mem_check[1] = False
+    return _mem_check[1]
+
+
 def api(cfg, method, path, **kw):
     headers = kw.pop('headers', {})
     headers['Authorization'] = 'Bearer ' + cfg['token']
@@ -373,7 +395,7 @@ class Helper:
                 '-headers', f'Authorization: Bearer {self.cfg["token"]}\r\n']
         # -noaccurate_seek: começa no quadro-chave mais próximo em vez de decodificar até o ponto exato
         # (bem menos trabalho por trecho; o ponto fica no máximo alguns segundos antes)
-        tail = ['-noaccurate_seek', '-ss', f'{t:.2f}', '-i', url, '-frames:v', str(n),
+        tail = ['-threads', '2', '-noaccurate_seek', '-ss', f'{t:.2f}', '-i', url, '-frames:v', str(n),
                 '-vf', f"fps={1 / BURST_GAP:.3f},scale='min(1600,iw)':-2", '-f', 'image2pipe', '-vcodec', 'bmp', '-']
         # decodificar o vídeo na própria placa (libera o processador para ler mais trechos ao mesmo tempo)
         frames = []
@@ -386,7 +408,7 @@ class Helper:
         if not frames:
             frames = split_bmps(self._ffmpeg(base + tail))
         if not frames:  # vídeo difícil de buscar: só o quadro-chave mais próximo
-            cmd = base + ['-skip_frame', 'nokey', '-noaccurate_seek', '-ss', f'{t:.2f}', '-i', url, '-frames:v', '1',
+            cmd = base + ['-threads', '2', '-skip_frame', 'nokey', '-noaccurate_seek', '-ss', f'{t:.2f}', '-i', url, '-frames:v', '1',
                           '-vf', "scale='min(1600,iw)':-2", '-f', 'image2pipe', '-vcodec', 'bmp', '-']
             frames = split_bmps(self._ffmpeg(cmd))
         out = []
@@ -413,7 +435,9 @@ class Helper:
             while done_pts < len(times):
                 self._wait_if_paused()
                 par = max(1, min(int(self.cfg.get('parallel', 8)), LEVELS[self.level]['parallel']))
-                while nxt < len(times) and len(pending) < par * 2:   # adianta até 2 trechos por leitor
+                if mem_tight():   # memória do PC quase cheia: um leitor só, sem adiantar trechos
+                    par = 1
+                while nxt < len(times) and len(pending) < par + 1:   # leitores trabalhando + 1 trecho pronto na fila
                     pending.append(ex.submit(self._grab_burst, url, times[nxt])); nxt += 1
                 burst = pending.popleft().result()
                 tb = time.time()
@@ -425,7 +449,7 @@ class Helper:
                     for f in dets:
                         k = len(faces)
                         faces.append({'t': t, 'frame': fid, 'box': f['box'], 'emb': f['emb'], 'q': f['q'], 'score': f['score'],
-                                      'crop': face_crop(img, f['box'])})
+                                      'crop': crop_jpg(face_crop(img, f['box']))})
                         cur.append(k)
                     # liga cada rosto ao do quadro anterior que está no mesmo lugar e parece com ele
                     used = set(); now = []
@@ -466,7 +490,7 @@ class Helper:
                 if len(reps) >= REPS_PER_PERSON:
                     break
             for r in reps:
-                jpg = cv2.imencode('.jpg', r['crop'], [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes() if r['crop'] is not None else b''
+                jpg = r['crop'] or b''
                 out.append({
                     't': round(r['t'], 2), 'score': round(r['score'], 3), 'q': r['q'], 'n': len(members), 'group': gi,
                     'box': [round(float(v), 1) for v in r['box']],

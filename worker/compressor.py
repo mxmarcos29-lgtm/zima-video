@@ -67,7 +67,20 @@ def enc_label(enc):
     return enc
 
 
-def venc_args(enc, codec, q, gop=240, variant=0, fast=False, best=False, src10=False):
+def mem_level(w, h):
+    """Quanto a memória livre está apertada para comprimir um vídeo deste tamanho pelo processador:
+    0 = folgada, 1 = apertada, 2 = muito apertada. (Medido: AV1 caprichado em 4K usa ~3,5–4 GB; 1080p ~1,5 GB.)"""
+    try:
+        import psutil
+        avail = psutil.virtual_memory().available
+    except Exception:
+        return 0
+    px = max(1, int(w or 1920) * int(h or 1080))
+    need = 1.5 * 1024 ** 3 * max(1.0, px / (1920 * 1080)) ** 0.75   # ~1,5 GB em 1080p, ~4 GB em 4K
+    return 2 if avail < need else 1 if avail < need * 1.6 else 0
+
+
+def venc_args(enc, codec, q, gop=240, variant=0, fast=False, best=False, src10=False, lowmem=0):
     """Parâmetros do codificador. variant 0 = completo (10 bits e recursos de qualidade);
     1 = básico (para placas/drivers que recusam algum recurso).
     best = qualidade em primeiro lugar (padrão na compressão de verdade: mais lento, não estraga o vídeo);
@@ -77,7 +90,9 @@ def venc_args(enc, codec, q, gop=240, variant=0, fast=False, best=False, src10=F
     pix = 'yuv420p10le' if (best or src10) else 'yuv420p'
     if enc == 'libsvtav1':
         out = ['-c:v', enc, '-crf', str(q), '-preset', '6' if best else '8', '-g', g, '-pix_fmt', pix]
-        if variant == 0: out += ['-svtav1-params', 'tune=0' + (':enable-variance-boost=1:enable-overlays=1:scd=1' if best else '')]
+        prm = 'tune=0' + (':enable-variance-boost=1:enable-overlays=1:scd=1' if best and variant == 0 else '')
+        if lowmem: prm += f':lp={1 if lowmem >= 2 else 2}'   # memória apertada: menos paralelismo (mesma qualidade, mais lento)
+        out += ['-svtav1-params', prm]
         return out
     if enc == 'libaom-av1':
         return ['-c:v', enc, '-crf', str(q), '-b:v', '0', '-cpu-used', '4' if best else '6', '-row-mt', '1', '-tiles', '2x2', '-g', g, '-pix_fmt', pix]
@@ -85,7 +100,7 @@ def venc_args(enc, codec, q, gop=240, variant=0, fast=False, best=False, src10=F
         return ['-c:v', enc, '-qp', str(min(255, q * 4)), '-speed', '6' if best else '8', '-g', g, '-pix_fmt', pix]
     if enc == 'libx265':
         return ['-c:v', enc, '-crf', str(q), '-preset', 'fast' if fast else ('slow' if best else 'medium'), '-tag:v', 'hvc1', '-pix_fmt', pix,
-                '-x265-params', f'log-level=error:aq-mode=3:no-sao=1:keyint={g}']
+                '-x265-params', f'log-level=error:aq-mode=3:no-sao=1:keyint={g}' + (':frame-threads=1' if lowmem else '')]
     if enc == 'libx264':
         return ['-c:v', enc, '-crf', str(q), '-preset', 'slow' if best else 'medium', '-g', g, '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-aq-mode', '3']
     tenbit = variant == 0 and codec != 'h264'
@@ -468,9 +483,14 @@ class Compressor:
         vf = []
         if v.get('scale'):
             vf = ['-vf', f'scale={v["scale"]}:-2' if v.get('portrait') else f'scale=-2:{v["scale"]}']
-        hw = ['-hwaccel', 'auto'] if not enc.startswith('lib') else []   # decodifica na placa e libera o processador
+        # pela placa: decodifica na placa e libera o processador; pelo processador: leitura com 2 threads
+        # (cada thread de leitura guarda quadros inteiros — em 4K são centenas de MB a mais, sem ganhar velocidade)
+        hw = ['-hwaccel', 'auto'] if not enc.startswith('lib') else ['-threads', '2']
+        lowmem = mem_level(v.get('width'), v.get('height')) if enc.startswith('lib') else 0
+        if lowmem:
+            self.say('   pouca memória livre no PC: comprimindo com menos paralelismo (mesma qualidade, um pouco mais lento)')
         cmd = [self.ff, '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', *hw, *self._input_args(url),
-               *spec['maps'], *vf, *venc_args(enc, codec, q, v.get('gop'), variant, best=True, src10=v.get('tenbit')), *spec['post'], '-progress', 'pipe:1', '-nostats', out]
+               *spec['maps'], *vf, *venc_args(enc, codec, q, v.get('gop'), variant, best=True, src10=v.get('tenbit'), lowmem=lowmem), *spec['post'], '-progress', 'pipe:1', '-nostats', out]
         self.say(f'Comprimindo {job["name"]} ({codec.upper()} pela {enc_label(enc)}, ajuste {q})…')
         self.current.update(stage='comprimindo', pct=0)
         flags = NOWINDOW | (PRIO_FLAGS['below'] if IS_WIN else 0)

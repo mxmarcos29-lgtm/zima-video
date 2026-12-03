@@ -1824,20 +1824,35 @@ function compressSpec(info, rel, preset, maxh, quality = 'alta', measure = false
   return { outExt, maps, post, v: { codec, crf: Q.crf[codec], vmaf: Q.vmaf, measure: !!measure, force: !!force, minSave: minSaveOf(minSave) / 100, gop, scale, portrait, tenbit: /10/.test(info.video.pix_fmt || ''),
     width: info.video.width, height: info.video.height } };
 }
+// memória realmente disponível (MemAvailable do Linux; os.freemem() não conta o cache que pode ser liberado)
+function memAvailable() {
+  try { const m = /MemAvailable:\s+(\d+)/.exec(fs.readFileSync('/proc/meminfo', 'utf8')); if (m) return +m[1] * 1024; } catch {}
+  return require('os').freemem();
+}
+// 0 = folgada, 1 = apertada, 2 = muito apertada para comprimir este tamanho (medido: AV1 caprichado ~1,5 GB em 1080p, ~4 GB em 4K)
+function memLevel(w, h) {
+  const px = Math.max(1, (w || 1920) * (h || 1080));
+  const need = 1.5 * 1024 ** 3 * Math.max(1, px / (1920 * 1080)) ** 0.75;
+  const avail = memAvailable();
+  return avail < need ? 2 : avail < need * 1.6 ? 1 : 0;
+}
 function ffArgsFor(spec, input, output) {
   const v = spec.v;
   const vf = []; if (v.scale) vf.push(v.portrait ? `scale=${v.scale}:-2` : `scale=-2:${v.scale}`);
   // qualidade em primeiro lugar (mais lento): parâmetros dos guias da comunidade (SVT-AV1, x265, x264);
   // sempre 10 bits em AV1/H.265 (menos faixas/degraus nas sombras e no céu, mesmo vindo de 8 bits)
   const g = String(v.gop || 240);
+  // memória do NAS apertada para este tamanho de vídeo: menos paralelismo no codificador (mesma qualidade, mais lento)
+  const low = memLevel(v.width, v.height);
   const venc = v.codec === 'av1'
     ? ['-c:v', 'libsvtav1', '-crf', String(v.crf), '-preset', '6', '-g', g, '-pix_fmt', 'yuv420p10le',
-      '-svtav1-params', 'tune=0:enable-variance-boost=1:enable-overlays=1:scd=1']
+      '-svtav1-params', 'tune=0:enable-variance-boost=1:enable-overlays=1:scd=1' + (low ? `:lp=${low >= 2 ? 1 : 2}` : '')]
     : v.codec === 'hevc'
       ? ['-c:v', 'libx265', '-crf', String(v.crf), '-preset', 'slow', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p10le',
-        '-x265-params', `log-level=error:aq-mode=3:no-sao=1:keyint=${g}`]
+        '-x265-params', `log-level=error:aq-mode=3:no-sao=1:keyint=${g}` + (low ? ':frame-threads=1' : '')]
       : ['-c:v', 'libx264', '-crf', String(v.crf), '-preset', 'slow', '-g', g, '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-aq-mode', '3'];
-  return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', input, ...spec.maps, ...(vf.length ? ['-vf', vf.join(',')] : []), ...venc, ...spec.post,
+  // leitura com 2 threads: cada thread de leitura guarda quadros inteiros (em 4K, centenas de MB a mais) sem ganhar velocidade
+  return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-threads', '2', '-i', input, ...spec.maps, ...(vf.length ? ['-vf', vf.join(',')] : []), ...venc, ...spec.post,
     '-progress', 'pipe:1', '-nostats', output];
 }
 const compressTmp = (abs, id, outExt) => path.join(path.dirname(abs), `.zima-comprimindo-${id}${outExt}`);

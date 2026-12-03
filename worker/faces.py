@@ -86,6 +86,7 @@ def make_session(path, prefer_gpu=True):
     providers.append('CPUExecutionProvider')
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
+    opts.enable_cpu_mem_arena = False   # não reserva memória extra além do que a análise usa
     if 'DmlExecutionProvider' in providers:
         # recomendação do onnxruntime para o DirectML: sem "memory pattern" e execução sequencial
         # (sem isso o DirectML pode recusar operações — "O parâmetro está incorreto")

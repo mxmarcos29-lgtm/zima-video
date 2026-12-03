@@ -73,6 +73,8 @@ JANELA
 DICAS
  - Rede: o ajudante le so alguns trechos de cada video (nao baixa o arquivo inteiro).
  - Sem placa de video compativel ele usa o processador (mais lento).
+ - Memoria: quando a memoria do PC fica quase cheia (85% ou menos de 2 GB livres), a analise de rostos usa um
+   leitor so; na compressao pelo processador, o codificador usa menos paralelismo (mesma qualidade, mais lento).
  - Modo console (sem janela), para testes: iniciar.bat   (opcoes: --nivel leve|medio|maximo, --cpu, --setup)
  - Problemas ao abrir a janela: veja o arquivo "ajudante.log" nesta pasta.
 
