@@ -99,15 +99,16 @@ function makeTagSystem(cfg) {
     if (Search.open) Search.close(true);
     if (push) history.pushState({ tag, kind: cfg.kind }, '', `#${cfg.hash}=` + encodeURIComponent(tag));
     B.tagView = tag; B.tagSys = this; B.entries = []; B.loadSeq++;
-    this.renderView([]);
+    this.viewItems = null;
+    this.renderView([], true);
     try {
       const r = await api('tags', this.p({ tag }));
       if (B.tagView !== tag || B.tagSys !== this) return;
       this.viewItems = r.items;
-      this.renderView(r.items);
-    } catch (e) { toast(e.message); }
+      this.renderView(r.items, false);
+    } catch (e) { $('#loading').classList.add('hidden'); toast(e.message); }
   },
-  renderView(items = this.viewItems || []) {
+  renderView(items = this.viewItems || [], loading = false) {
     const tag = B.tagView;
     $('#btn-up').classList.remove('hidden');
     $('#title').textContent = tag;
@@ -119,9 +120,10 @@ function makeTagSystem(cfg) {
     list.className = 'list' + (prefs.view === 'grid' ? ' grid' : '');
     list.innerHTML = '';
     renderViewFilterBar();
+    $('#loading').classList.toggle('hidden', !loading);
     for (const e of B.sorted(viewFilter(items))) list.appendChild(renderItem(e, { showPath: true }));
-    $('#empty').classList.toggle('hidden', !!items.length);
-    if (!items.length) $('#empty').innerHTML = `${icon(cfg.ico)}Nenhum item com ${W.the} “${esc(tag)}”`;
+    $('#empty').classList.toggle('hidden', loading || !!items.length);
+    if (!loading && !items.length) $('#empty').innerHTML = `${icon(cfg.ico)}Nenhum item com ${W.the} “${esc(tag)}”`;
     document.title = `${tag} — Zima Video`;
     Side.render(); Admin.afterRender();
   },
@@ -342,8 +344,15 @@ function makeTagSystem(cfg) {
       }) });
       const other = cfg.kind === 'people' ? Labels : Tags;
       Sheet.row(b, { ico: other.cfg.ico, label: cfg.kind === 'people' ? 'Não é pessoa: mover para Tags' : 'É uma pessoa: mover para Pessoas', onClick: () => this.moveTo([t.name], () => (back ? back() : Sheet.close())) });
-      Sheet.row(b, { ico: 'delete', label: `Excluir ${W.one} (os arquivos não são apagados)`, onClick: async () => {
-        try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, remove: true })); B.load(B.path, false); if (back) back(); else Sheet.close(); } catch (e) { toast(e.message); }
+      Sheet.row(b, { ico: 'delete', label: `Excluir ${W.one} (os arquivos não são apagados)`, danger: true, onClick: () => {
+        Sheet.open((cb) => {
+          Sheet.header(cb, `Excluir ${W.one} “${t.name}”?`, () => this.manage(t, back));
+          cb.appendChild(el('div', 'sheet-note', 'Os arquivos de vídeo não serão apagados — apenas esta marcação será removida.'));
+          Sheet.row(cb, { ico: 'delete', label: `Sim, excluir “${t.name}”`, danger: true, onClick: async () => {
+            try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, remove: true })); B.load(B.path, false); if (back) back(); else Sheet.close(); } catch (e) { toast(e.message); }
+          } });
+          Sheet.row(cb, { ico: 'close', label: 'Cancelar', onClick: () => this.manage(t, back) });
+        });
       } });
     });
   },
@@ -384,6 +393,7 @@ const Admin = {
       const r = await api('admin/status');
       this.enabled = r.enabled; this.logged = r.logged; this.fromEnv = r.fromEnv; this.readonly = r.readonly || [];
       if (this.logged && typeof People !== 'undefined') People.loadExcluded();
+      Side.render();
     } catch { /* ignore */ }
   },
 
@@ -400,7 +410,7 @@ const Admin = {
         try {
           await apiPost('admin/login', null, { password: $('input', f).value });
           this.logged = true; Sheet.close(); toast('Modo administrador ativado'); setTimeout(() => this.readonlyWarning(), 3200);
-          B.render(); if (then) whenHistoryIdle(then);
+          Side.render(); B.render(); if (then) whenHistoryIdle(then);
         } catch (e) { err.textContent = e.message; }
       };
       b.appendChild(f);
@@ -425,7 +435,7 @@ const Admin = {
           await apiPost('admin/setup', null, { password: a });
           this.enabled = true; this.logged = true; Sheet.close();
           toast('Senha criada · modo administrador ativado');
-          B.render(); this.readonlyWarning();
+          Side.render(); B.render(); this.readonlyWarning();
           if (then) whenHistoryIdle(then);
         } catch (e) { err.textContent = e.message; }
       };
@@ -462,7 +472,7 @@ const Admin = {
   readonlyWarning() { if (this.readonly && this.readonly.length) toast('Algumas pastas estão somente leitura — veja o menu ⋮', null, null, 5000); },
   async logout() {
     try { await apiPost('admin/logout'); } catch { /* ignore */ }
-    this.logged = false; this.exitSelect(); B.render(); toast('Saiu do modo administrador');
+    this.logged = false; this.exitSelect(); Side.render(); B.render(); toast('Saiu do modo administrador');
   },
   need(fn) { if (this.logged) fn(); else this.login(fn); },
 
@@ -994,7 +1004,7 @@ $('#sel-rename').onclick = () => {
 $('#sel-delete').onclick = () => Admin.remove([...Admin.sel.values()]);
 $('#sel-compress').onclick = () => Compress.open([...Admin.sel.values()].filter((e) => e.type === 'video' || e.type === 'dir').map((e) => e.path));
 document.addEventListener('keydown', (e) => {
-  if (!Admin.selecting || e.target.matches('input, textarea')) return;
+  if (!Admin.selecting || Sheet.isOpen || e.target.matches('input, textarea, select')) return;
   if (e.key === 'Escape') { Admin.exitSelect(); e.preventDefault(); }
   else if (e.key === 'Delete' && Admin.sel.size) { Admin.remove([...Admin.sel.values()]); e.preventDefault(); }
   else if (e.key === 'F2' && Admin.sel.size) { $('#sel-rename').click(); e.preventDefault(); }

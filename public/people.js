@@ -58,6 +58,9 @@ const People = (() => {
 
   function build() {
     root = el('div', 'people hidden');
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', 'Reconhecimento facial');
     root.innerHTML = `
       <div class="pp-bar">
         <button class="icon-btn pp-close" aria-label="Voltar">${icon('back')}</button>
@@ -79,12 +82,12 @@ const People = (() => {
       if (t) tab = t;
       open = true;
       root.classList.remove('hidden');
-      document.body.classList.add('lock');
+      syncBodyLock();
       pushLayer('people', hide);
       render();
     });
   }
-  function hide() { clearTimeout(refreshTimer); open = false; root.classList.add('hidden'); document.body.classList.toggle('lock', P.state === 'max' || Search.open); B.load(B.path, false); }
+  function hide() { clearTimeout(refreshTimer); open = false; root.classList.add('hidden'); syncBodyLock(); B.load(B.path, false); }
   function close() { if (open) closeLayer('people'); }
 
   // soft: atualiza por trás, mantendo a tela atual (e a rolagem) até a nova versão chegar — sem "carregando"
@@ -861,7 +864,7 @@ const People = (() => {
   // ================================================================ desktop
   // Barra lateral com as pessoas + área principal (Revisar / Rostos sem nome / página da pessoa).
   // Grades com seleção múltipla, atalhos de teclado, confirmar/recusar em lote e arrastar grupos até a pessoa.
-  const deskMQ = matchMedia('(min-width: 1000px) and (pointer: fine)');
+  const deskMQ = matchMedia('(min-width: 1000px)');
   const isDesk = () => deskMQ.matches;
   deskMQ.addEventListener('change', () => { if (open && tab === 'faces') render(); });
   let deskView = 'review'; let deskData = null; let personQ = ''; let showSingles = false; let personTab = 'sugs';

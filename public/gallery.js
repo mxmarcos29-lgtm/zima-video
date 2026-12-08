@@ -199,7 +199,7 @@ const Gallery = (() => {
     root.classList.remove('hidden', 'ui-hidden'); uiHidden = false;
     root.style.backgroundColor = '';
     slides.forEach((s) => { s.dataset.path = ''; s.style.transform = ''; });
-    document.body.classList.add('lock');
+    syncBodyLock();
     pushLayer('gallery', hide);
     render();
     if (!siblings) {
@@ -217,7 +217,7 @@ const Gallery = (() => {
   function hide() {
     open = false; stopShow();
     root.classList.add('hidden');
-    document.body.classList.toggle('lock', P.state === 'max' || Search.open);
+    syncBodyLock();
     slides.forEach((s) => setSlide(s, null));
   }
   function close() { closeLayer('gallery'); }
@@ -230,7 +230,7 @@ const Gallery = (() => {
   $('#g-more').onclick = (e) => { e.stopPropagation(); const it = list[idx]; if (it) itemMenu(it); };
 
   document.addEventListener('keydown', (e) => {
-    if (!open || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!open || Sheet.isOpen || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key;
     const map = {
       ArrowRight: () => go(1), ArrowLeft: () => go(-1), ' ': () => (slideTimer ? stopShow() : startShow()),

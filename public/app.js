@@ -53,8 +53,111 @@ const store = {
 const prefs = Object.assign({
   view: 'list', sort: 'name', mediaOnly: true, autoplay: true, loop: false,
   subLang: '', audioLang: '', rate: 1, volume: 1, muted: false, quality: 0, previews: true,
+  theme: 'dark', accent: 'amber',
 }, store.get('prefs', {}));
 const savePrefs = () => store.set('prefs', prefs);
+
+// temas e cores de destaque (Obsidian / OLED / Claro)
+const THEMES = {
+  dark: { label: 'Obsidian', meta: '#0c0d10' },
+  oled: { label: 'OLED Puro', meta: '#000000' },
+  light: { label: 'Claro', meta: '#f4f5f8' },
+};
+const ACCENTS = {
+  amber: { label: 'Âmbar', c: '#f59e0b', c2: '#fbbf24', fg: '#111318' },
+  purple: { label: 'Roxo', c: '#7c5cff', c2: '#a18bff', fg: '#ffffff' },
+  blue: { label: 'Azul', c: '#3b82f6', c2: '#60a5fa', fg: '#ffffff' },
+  green: { label: 'Esmeralda', c: '#10b981', c2: '#34d399', fg: '#06281e' },
+  rose: { label: 'Coral', c: '#f43f5e', c2: '#fb7185', fg: '#ffffff' },
+  cyan: { label: 'Ciano', c: '#06b6d4', c2: '#22d3ee', fg: '#082f49' },
+};
+function applyAppearance() {
+  const th = THEMES[prefs.theme] ? prefs.theme : 'dark';
+  const ac = ACCENTS[prefs.accent] || ACCENTS.amber;
+  document.documentElement.dataset.theme = th;
+  const rs = document.documentElement.style;
+  rs.setProperty('--accent', ac.c);
+  rs.setProperty('--accent-2', th === 'light' ? ac.c : ac.c2);
+  rs.setProperty('--accent-fg', ac.fg);
+  rs.setProperty('--accent-soft', `color-mix(in srgb, ${ac.c} 16%, transparent)`);
+  const mt = document.querySelector('meta[name="theme-color"]');
+  if (mt) mt.content = THEMES[th].meta;
+}
+applyAppearance();
+
+function appearanceMenu(back) {
+  Sheet.open((b) => {
+    Sheet.header(b, 'Aparência e tema', back);
+    b.appendChild(el('div', 'sheet-note', 'Personalize o tema e a cor de destaque do Zima Video neste aparelho.'));
+    const tg = el('div', 'theme-grid');
+    for (const [k, t] of Object.entries(THEMES)) {
+      const c = el('button', 'theme-card' + (prefs.theme === k ? ' on' : ''), `<div class="theme-prev t-${k}"></div><span>${esc(t.label)}</span>`);
+      c.onclick = () => { prefs.theme = k; savePrefs(); applyAppearance(); appearanceMenu(back); };
+      tg.appendChild(c);
+    }
+    b.appendChild(tg);
+    b.appendChild(el('div', 'sheet-title', 'Cor de destaque'));
+    const ar = el('div', 'accent-row');
+    for (const [k, a] of Object.entries(ACCENTS)) {
+      const sw = el('button', 'accent-sw' + (prefs.accent === k ? ' on' : ''), `<i style="background:${a.c}"></i><span>${esc(a.label)}</span>`);
+      sw.onclick = () => { prefs.accent = k; savePrefs(); applyAppearance(); appearanceMenu(back); };
+      ar.appendChild(sw);
+    }
+    b.appendChild(ar);
+  });
+}
+
+function shortcutsModal(back) {
+  Sheet.open((b) => {
+    Sheet.header(b, 'Atalhos de teclado', back);
+    const secs = [
+      ['Navegação', [
+        ['Pesquisar arquivos e pastas', ['/']],
+        ['Alternar modo discreto', ['D']],
+        ['Abrir esta ajuda', ['?']],
+        ['Fechar janela / sair', ['Esc']],
+      ]],
+      ['Player de vídeo', [
+        ['Reproduzir / pausar', ['Espaço', 'K']],
+        ['Voltar / avançar 10s', ['J', 'L']],
+        ['Voltar / avançar 5s', ['←', '→']],
+        ['Volume', ['↑', '↓']],
+        ['Tela cheia / Modo teatro / Mini-player', ['F', 'T', 'I']],
+        ['Sem som / Legendas / Girar', ['M', 'C', 'R']],
+        ['Próximo / anterior na pasta', ['Shift+N', 'Shift+P']],
+        ['Velocidade (− / +)', ['<', '>']],
+        ['Ir para 0%–90%', ['0–9']],
+      ]],
+      ['Administrador (seleção)', [
+        ['Selecionar tudo na pasta', ['Ctrl+A']],
+        ['Renomear selecionado(s)', ['F2']],
+        ['Enviar para a lixeira', ['Del']],
+      ]],
+    ];
+    const g = el('div', 'keys-grid');
+    for (const [title, rows] of secs) {
+      const s = el('div', 'keys-sec');
+      s.appendChild(el('h4', '', esc(title)));
+      for (const [desc, keys] of rows) {
+        s.appendChild(el('div', 'keys-row', `<span>${esc(desc)}</span><span class="keys-k">${keys.map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span>`));
+      }
+      g.appendChild(s);
+    }
+    b.appendChild(g);
+  });
+}
+
+// bloqueio centralizado de rolagem do body (evita dessincronia entre camadas)
+function syncBodyLock() {
+  const locked = (typeof P !== 'undefined' && P.state === 'max')
+    || (typeof Search !== 'undefined' && Search.open)
+    || (typeof Gallery !== 'undefined' && Gallery.open)
+    || (typeof Split !== 'undefined' && Split.open)
+    || (typeof People !== 'undefined' && People.open)
+    || (typeof TagIndex !== 'undefined' && TagIndex.open)
+    || (typeof Compress !== 'undefined' && Compress.openPanel);
+  document.body.classList.toggle('lock', !!locked);
+}
 
 // progresso de reprodução (retomar)
 const progress = store.get('progress', {});
@@ -150,31 +253,36 @@ function pathFromHash() {
 
 // ===================================================================== bottom sheet
 const Sheet = {
+  get isOpen() { return !$('#sheet').classList.contains('hidden'); },
   open(render) {
     const body = $('#sheet-body');
-    const isOpen = !$('#sheet').classList.contains('hidden');
+    const wasOpen = this.isOpen;
     body.innerHTML = ''; body.className = '';
     render(body);
     $('#sheet').classList.toggle('move-sheet-open', body.classList.contains('move-sheet'));
-    if (!isOpen) {
+    if (!wasOpen) {
       $('#sheet').classList.remove('hidden'); $('#sheet-backdrop').classList.remove('hidden');
       pushLayer('sheet', () => Sheet.hide());
     }
   },
   hide() { $('#sheet').classList.add('hidden'); $('#sheet-backdrop').classList.add('hidden'); },
-  close() { if (!$('#sheet').classList.contains('hidden')) closeLayer('sheet'); },
-  row(parent, { ico, label, value, sel, toggle, on, chevron, onClick }) {
-    const r = el('button', 'row' + (sel ? ' sel' : '') + (on ? ' on' : ''));
+  close() { if (this.isOpen) closeLayer('sheet'); },
+  row(parent, { ico, label, value, sel, toggle, on, chevron, danger, onClick }) {
+    const r = el('button', 'row' + (sel ? ' sel' : '') + (on ? ' on' : '') + (danger ? ' danger-row' : ''));
+    if (toggle) { r.setAttribute('role', 'switch'); r.setAttribute('aria-checked', String(!!on)); }
     r.innerHTML = (ico ? icon(ico) : (sel !== undefined ? `<span class="chk">${icon('check')}</span>` : '')) +
       `<span class="lbl">${esc(label)}</span>` + (value != null ? `<span class="val">${esc(value)}</span>` : '') +
-      (toggle ? '<span class="sw"></span>' : '') + (chevron ? icon('right') : '');
-    r.onclick = onClick;
+      (toggle ? '<span class="sw" aria-hidden="true"></span>' : '') + (chevron ? icon('right') : '');
+    r.onclick = (ev) => {
+      onClick && onClick(ev);
+      if (toggle) r.setAttribute('aria-checked', String(r.classList.contains('on')));
+    };
     parent.appendChild(r);
     return r;
   },
   header(parent, title, back) {
     const h = el('h3');
-    if (back) { const b = el('button', 'icon-btn', icon('back')); b.onclick = back; h.appendChild(b); }
+    if (back) { const b = el('button', 'icon-btn', icon('back')); b.setAttribute('aria-label', 'Voltar'); b.onclick = back; h.appendChild(b); }
     h.appendChild(document.createTextNode(title));
     parent.appendChild(h);
   },
@@ -200,7 +308,7 @@ const Fav = {
   },
 };
 
-// ===================================================================== barra lateral (desktop)
+// ===================================================================== barra lateral (desktop) e barra inferior (mobile)
 const Side = {
   roots: [],
   async init() {
@@ -216,7 +324,11 @@ const Side = {
     const box = $('#side-body'); if (!box) return;
     box.innerHTML = '';
     const cur = B.path;
-    this.link(box, 'home', 'Início', !cur, () => { if (Search.open) Search.close(true); B.load(''); });
+    this.link(box, 'home', 'Início', !cur && !B.tagView, () => { if (Search.open) Search.close(true); B.load(''); });
+    if (typeof Admin !== 'undefined' && Admin.logged) {
+      this.link(box, 'person', 'Reconhecimento facial', false, () => { if (Search.open) Search.close(true); People.show(); });
+      this.link(box, 'compress', 'Compressor', false, () => { if (Search.open) Search.close(true); Compress.status(); });
+    }
     if (Fav.items.length) {
       box.appendChild(el('div', 'side-h', 'Favoritos'));
       for (const f of Fav.items) {
@@ -231,23 +343,40 @@ const Side = {
         this.link(box, 'folder', r.name, cur === r.name || cur.startsWith(r.name + '/'), () => { if (Search.open) Search.close(true); B.load(r.name); });
       }
     }
+    const mnHome = $('#mn-home');
+    if (mnHome) mnHome.classList.toggle('active', !cur && !B.tagView);
   },
 };
 $('#side-brand').onclick = () => B.load('');
 $('#search-pill').onclick = () => Search.show();
+$('#side-theme') && ($('#side-theme').onclick = () => appearanceMenu());
+$('#side-keys') && ($('#side-keys').onclick = () => shortcutsModal());
+$('#btn-theme') && ($('#btn-theme').onclick = () => appearanceMenu());
+$('#btn-help') && ($('#btn-help').onclick = () => shortcutsModal());
+$('#mn-home') && ($('#mn-home').onclick = () => { if (Search.open) Search.close(true); B.load(''); });
+$('#mn-search') && ($('#mn-search').onclick = () => Search.show());
+$('#mn-people') && ($('#mn-people').onclick = () => {
+  if (typeof Admin !== 'undefined' && Admin.logged && typeof People !== 'undefined') People.show();
+  else if (typeof TagIndex !== 'undefined') TagIndex.show(Tags);
+});
+$('#mn-more') && ($('#mn-more').onclick = () => browserMenu());
 
 // ===================================================================== navegador de arquivos
 // ---------- visualizações (contadas no servidor) e filtros por elas
 const vN = (e) => (e.views && e.views.n) || 0;
 const vLast = (e) => (e.views && e.views.last) || 0;
 const seenHere = (e) => { const pr = progress[e.path] || (e.name && B.path != null ? progress[(B.path ? B.path + '/' : '') + e.name] : null); return pr && (pr.w || pr.t > 5); };
+const SORT_OPTIONS = [
+  ['name', 'Nome (A–Z)'], ['name-desc', 'Nome (Z–A)'], ['date', 'Mais recentes'], ['size', 'Maior tamanho'],
+  ['views', 'Mais vistos'], ['views-asc', 'Menos vistos'], ['last', 'Vistos recentemente'], ['last-asc', 'Vistos há mais tempo'],
+];
 const VIEW_FILTERS = {
   all: ['Todos', () => true],
   unseen: ['Nunca vistos', (e) => !vN(e) && !seenHere(e)],
   seen: ['Já vistos', (e) => vN(e) > 0 || seenHere(e)],
   progress: ['Em andamento', (e) => { const pr = progress[e.path || ((B.path ? B.path + '/' : '') + e.name)]; return !!(pr && pr.t > 5 && !pr.w); }],
-  week: ['Vistos nos últimos 7 dias', (e) => vLast(e) > Date.now() - 7 * 86400000],
-  month: ['Não vistos há mais de 30 dias', (e) => vN(e) > 0 && vLast(e) < Date.now() - 30 * 86400000],
+  week: ['Últimos 7 dias', (e) => vLast(e) > Date.now() - 7 * 86400000],
+  month: ['Há mais de 30 dias', (e) => vN(e) > 0 && vLast(e) < Date.now() - 30 * 86400000],
 };
 function viewFilter(list) {
   const f = VIEW_FILTERS[prefs.viewFilter];
@@ -257,14 +386,36 @@ function viewFilter(list) {
 }
 function setViewFilter(k) { prefs.viewFilter = k; savePrefs(); B.render(); }
 function renderViewFilterBar() {
-  const bar = $('#vf-bar'); const k = prefs.viewFilter || 'all';
-  bar.classList.toggle('hidden', k === 'all');
-  if (k === 'all') return;
-  bar.innerHTML = `<span class="tf-label">${icon('autoplay')}Mostrando</span>`;
-  const chip = el('button', 'tag tag-btn on vf-chip', `${esc(VIEW_FILTERS[k][0])} ✕`);
-  chip.style.setProperty('--c', '#7c5cff'); chip.title = 'Mostrar todos';
-  chip.onclick = () => setViewFilter('all');
-  bar.appendChild(chip);
+  const qb = $('#quickbar');
+  const k = prefs.viewFilter || 'all';
+  const hasMedia = B.tagView || B.entries.some((e) => e.type === 'video' || e.type === 'audio');
+  if (qb) {
+    qb.classList.toggle('hidden', !hasMedia && !B.entries.length);
+    const flt = $('#qb-filters');
+    if (flt) {
+      flt.innerHTML = '';
+      const quickKeys = ['all', 'unseen', 'progress', 'seen'];
+      if (!quickKeys.includes(k)) quickKeys.push(k);
+      for (const fk of quickKeys) {
+        if (!VIEW_FILTERS[fk]) continue;
+        const btn = el('button', 'qb-chip' + (k === fk ? ' on' : ''), esc(VIEW_FILTERS[fk][0]));
+        btn.onclick = () => setViewFilter(fk);
+        flt.appendChild(btn);
+      }
+    }
+    const sel = $('#qb-sort-sel');
+    if (sel) {
+      if (!sel.options.length) {
+        for (const [sk, sl] of SORT_OPTIONS) {
+          const o = document.createElement('option'); o.value = sk; o.textContent = sl; sel.appendChild(o);
+        }
+        sel.onchange = () => { prefs.sort = sel.value; savePrefs(); B.render(); };
+      }
+      sel.value = prefs.sort || 'name';
+    }
+  }
+  const bar = $('#vf-bar');
+  if (bar) bar.classList.add('hidden');
 }
 
 const B = {
@@ -379,12 +530,18 @@ const B = {
     const frag = document.createDocumentFragment();
     for (const e of items) frag.appendChild(renderItem({ ...e, path: (this.path ? this.path + '/' : '') + e.name }));
     list.appendChild(frag);
+    $('#empty').classList.toggle('hidden', !!items.length);
     if (!items.length) {
       const hidden = this.entries.length - items.length;
       const vf = prefs.viewFilter && prefs.viewFilter !== 'all' ? VIEW_FILTERS[prefs.viewFilter][0] : null;
-      $('#empty').innerHTML = vf && this.entries.length ? `${icon('autoplay')}Nada em “${esc(vf)}” nesta pasta<br><br><button class="btn" onclick="setViewFilter('all')">Mostrar todos</button>`
-        : `${icon('folder')}Pasta vazia` + (hidden ? `<br><small>${hidden} arquivo(s) oculto(s) pelo filtro "Somente mídia"</small>` : '');
-      $('#empty').classList.remove('hidden');
+      const hasTagF = (Tags.filter && Tags.filter.size) || (Labels.filter && Labels.filter.size);
+      if (vf && this.entries.length) {
+        $('#empty').innerHTML = `${icon('autoplay')}Nada em “${esc(vf)}” nesta pasta<br><br><button class="btn" onclick="setViewFilter('all')">Mostrar todos</button>`;
+      } else if (hasTagF && this.entries.length) {
+        $('#empty').innerHTML = `${icon('tag')}Nenhum item corresponde aos filtros selecionados<br><br><button class="btn" onclick="Tags.filter.clear();Labels.filter.clear();B.render()">Limpar filtros</button>`;
+      } else {
+        $('#empty').innerHTML = `${icon('folder')}Pasta vazia` + (hidden ? `<br><small>${hidden} arquivo(s) oculto(s) pelo filtro "Somente mídia"</small>` : '');
+      }
     }
     $('#favorites .list-h') && $('#favorites .list-h').remove();
     this.renderFavorites();
@@ -429,10 +586,12 @@ const B = {
     box.innerHTML = '';
     for (const [p, v] of recent) {
       const c = el('div', 'card');
+      c.tabIndex = 0; c.setAttribute('role', 'button');
       c.innerHTML = `<div class="thumb" data-pv="${esc(p)}">${icon('video')}<img alt="" loading="lazy"><div class="prog" style="width:${(v.t / v.d) * 100}%"></div>
         <span class="badge">${fmtTime(v.d - v.t)} restantes</span></div><div class="item-name">${esc(stripExt(basename(p)))}</div>`;
       loadThumb($('img', c), p);
       c.onclick = () => P.open({ path: p, name: basename(p), type: 'video' });
+      c.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); c.click(); } };
       bindLongPress(c, () => itemMenu({ path: p, name: basename(p), type: 'video' }));
       box.appendChild(c);
     }
@@ -440,22 +599,22 @@ const B = {
 };
 
 // miniatura: o servidor devolve uma imagem 1×1 quando ainda está gerando (para não segurar a conexão);
-// nesse caso tenta de novo com intervalo crescente, enquanto a miniatura ainda estiver na tela
+// nesse caso tenta de novo com intervalo crescente, enquanto a miniatura ainda estiver na tela.
+// No modo discreto, não baixa nenhuma miniatura (guarda os parâmetros para carregar se o modo for desligado).
 function loadThumb(img, p, v, w) {
+  if (prefs.discreet) { img._lazyThumb = { p, v, w }; return; }
+  delete img._lazyThumb;
   const base = thumbUrl(p, null, w, v); let n = 0;
   img.onload = () => {
     if (img.naturalWidth <= 1) {
       if (++n > 25) { img.remove(); return; }
       clearTimeout(img._retry);
-      // só repete o pedido se a miniatura estiver visível (o servidor põe esse pedido na frente da fila);
-      // fora da tela, espera mais e confere de novo
       const retry = () => {
-        if (!img.isConnected) return;
+        if (!img.isConnected || prefs.discreet) return;
         const r = img.getBoundingClientRect();
         if (r.bottom < -100 || r.top > innerHeight + 100 || !r.width) { img._retry = setTimeout(retry, 2500); return; }
         img.src = `${base}&r=${n}`;
       };
-      // as do topo pedem por último: o último pedido vai para a frente da fila, então o topo fica pronto antes
       const top = img.getBoundingClientRect().top;
       img._retry = setTimeout(retry, Math.min(4000, 500 * n) + Math.max(0, Math.min(400, 400 - (top / innerHeight) * 400)));
       return;
@@ -475,6 +634,7 @@ function typeIcon(t) { return { dir: 'folder', video: 'video', audio: 'audio', i
 function renderItem(e, { showPath = false, highlight = null } = {}) {
   const li = el('li', `item ${e.type}`);
   li.dataset.path = e.path;
+  li.tabIndex = 0;
   const pr = progress[e.path];
   const ext = e.type !== 'dir' ? extname(e.name) : '';
   let thumb = `<div class="thumb"${e.type === 'video' ? ` data-pv="${esc(e.path)}" data-pvv="${e.mtime ? Math.round(e.mtime).toString(36) : ''}"` : ''}>${icon(typeIcon(e.type))}`;
@@ -489,15 +649,16 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
   if (vN(e)) meta.push(`${vN(e)} ${vN(e) > 1 ? 'visualizações' : 'visualização'}`);
   if (vLast(e)) meta.push(`visto ${fmtDate(vLast(e))}`);
   else if (pr && pr.w) meta.push('assistido');
-  if (pr && !pr.w && pr.t > 5) meta.push(`parou em ${fmtTime(pr.t)}`);
-  let name = esc(e.type === 'video' ? stripExt(e.name) : e.name);
-  if (highlight) name = highlightTerms(name, highlight);
+  const resumeTxt = pr && !pr.w && pr.t > 5 ? `Parou em ${fmtTime(pr.t)}` : '';
+  const rawName = e.type === 'video' ? stripExt(e.name) : e.name;
+  let name = highlight ? highlightTerms(rawName, highlight) : esc(rawName);
   if (Fav.has(e.path)) name = `<svg class="fav-star"><use href="#i-star"/></svg>` + name;
   li._entry = e;
   li.innerHTML = `<span class="sel-box">${icon('check')}</span>${thumb}<div class="item-body"><div class="item-name">${name}</div>` + itemChips(e) +
     (showPath ? `<div class="item-path">&lrm;${esc(dirname(e.path) || 'Início')}&lrm;</div>` : '') +
-    `<div class="item-meta">${esc(meta.join(' · '))}</div></div>` +
-    `<button class="icon-btn item-more" aria-label="Mais opções">${icon('more')}</button>`;
+    `<div class="item-meta">${esc(meta.join(' · '))}</div>` +
+    (resumeTxt ? `<div class="item-resume">${esc(resumeTxt)}</div>` : '') +
+    `</div><button class="icon-btn item-more" aria-label="Mais opções">${icon('more')}</button>`;
   const img = $('img', li);
   if (img) {
     if (e.type === 'image') loadThumb(img, e.path, e.mtime, 240);
@@ -508,25 +669,31 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
     if (ev.target.closest('.item-more')) { ev.stopPropagation(); return itemMenu(e); }
     openEntry(e);
   };
+  li.onkeydown = (ev) => {
+    if (ev.target !== li) return;
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); li.click(); }
+  };
   if (Admin.selecting && Admin.sel.has(e.path)) li.classList.add('selected');
   // segurar: no modo administrador seleciona (como em gerenciadores de arquivos); senão abre o menu
   bindLongPress(li, () => (Admin.logged ? Admin.startSelect(e, li) : itemMenu(e)));
   return li;
 }
 
-function highlightTerms(html, terms) {
-  // destaca termos ignorando acentos (o html já está escapado e é texto simples)
-  const plain = norm(html);
-  const marks = new Array(html.length).fill(false);
-  for (const t of terms) { let i = -1; while ((i = plain.indexOf(t, i + 1)) >= 0) for (let k = i; k < i + t.length; k++) marks[k] = true; }
-  if (plain.length !== html.length) return html;
-  let out = ''; let open = false;
-  for (let i = 0; i < html.length; i++) {
-    if (marks[i] && !open) { out += '<mark>'; open = true; }
-    if (!marks[i] && open) { out += '</mark>'; open = false; }
-    out += html[i];
+function highlightTerms(raw, terms) {
+  // destaca termos ignorando acentos no texto bruto e escapa cada trecho com segurança (nunca quebra &amp;)
+  const plain = norm(raw);
+  if (plain.length !== raw.length) return esc(raw);
+  const marks = new Array(raw.length).fill(false);
+  for (const t of terms) { if (!t) continue; let i = -1; while ((i = plain.indexOf(t, i + 1)) >= 0) for (let k = i; k < i + t.length; k++) marks[k] = true; }
+  let out = ''; let i = 0;
+  while (i < raw.length) {
+    const m = marks[i]; let j = i + 1;
+    while (j < raw.length && marks[j] === m) j++;
+    const seg = esc(raw.slice(i, j));
+    out += m ? `<mark>${seg}</mark>` : seg;
+    i = j;
   }
-  return out + (open ? '</mark>' : '');
+  return out;
 }
 
 function bindLongPress(node, fn) {
@@ -597,24 +764,40 @@ function itemMenu(e) {
   });
 }
 
+function sortSubMenu(back) {
+  Sheet.open((b) => {
+    Sheet.header(b, 'Ordenar por', back);
+    for (const [k, label] of SORT_OPTIONS) {
+      Sheet.row(b, { label, sel: (prefs.sort || 'name') === k, onClick: () => { prefs.sort = k; savePrefs(); Sheet.close(); B.render(); } });
+    }
+  });
+}
+function filterSubMenu(back) {
+  Sheet.open((b) => {
+    Sheet.header(b, 'Mostrar', back);
+    for (const [k, [label]] of Object.entries(VIEW_FILTERS)) {
+      Sheet.row(b, { label, sel: (prefs.viewFilter || 'all') === k, onClick: () => { Sheet.close(); setViewFilter(k); } });
+    }
+  });
+}
 function browserMenu() {
   Sheet.open((b) => {
     if (B.path) {
       const fav = Fav.has(B.path);
       Sheet.row(b, { ico: fav ? 'star' : 'star-o', label: fav ? 'Remover pasta dos favoritos' : 'Favoritar esta pasta', onClick: () => { Sheet.close(); Fav.toggle(B.path); } });
     }
-    const sorts = [['name', 'Nome (A–Z)'], ['name-desc', 'Nome (Z–A)'], ['date', 'Mais recentes'], ['size', 'Maior tamanho'],
-      ['views', 'Mais vistos'], ['views-asc', 'Menos vistos'], ['last', 'Vistos recentemente'], ['last-asc', 'Vistos há mais tempo / nunca']];
-    Sheet.header(b, 'Ordenar por');
-    for (const [k, label] of sorts) Sheet.row(b, { label, sel: prefs.sort === k, onClick: () => { prefs.sort = k; savePrefs(); Sheet.close(); B.render(); } });
-    Sheet.header(b, 'Mostrar');
-    for (const [k, [label]] of Object.entries(VIEW_FILTERS)) Sheet.row(b, { label, sel: (prefs.viewFilter || 'all') === k, onClick: () => { Sheet.close(); setViewFilter(k); } });
-    Sheet.header(b, 'Exibição');
+    const curSort = (SORT_OPTIONS.find(([k]) => k === prefs.sort) || SORT_OPTIONS[0])[1];
+    const curFilter = (VIEW_FILTERS[prefs.viewFilter || 'all'] || VIEW_FILTERS.all)[0];
+    Sheet.header(b, 'Exibição e Aparência');
+    Sheet.row(b, { ico: 'sort', label: 'Ordenar por', value: curSort, chevron: true, onClick: () => sortSubMenu(browserMenu) });
+    Sheet.row(b, { ico: 'autoplay', label: 'Mostrar', value: curFilter, chevron: true, onClick: () => filterSubMenu(browserMenu) });
+    Sheet.row(b, { ico: 'palette', label: 'Aparência e tema', value: `${(THEMES[prefs.theme] || THEMES.dark).label} · ${(ACCENTS[prefs.accent] || ACCENTS.amber).label}`, chevron: true, onClick: () => appearanceMenu(browserMenu) });
     Sheet.row(b, { ico: 'video', label: 'Somente mídia e pastas', toggle: true, on: prefs.mediaOnly, onClick: (ev) => { prefs.mediaOnly = !prefs.mediaOnly; savePrefs(); ev.currentTarget.classList.toggle('on', prefs.mediaOnly); B.render(); } });
     Sheet.row(b, { ico: 'autoplay', label: 'Prévia em vídeo nas miniaturas', toggle: true, on: prefs.previews, onClick: (ev) => { prefs.previews = !prefs.previews; savePrefs(); ev.currentTarget.classList.toggle('on', prefs.previews); if (!prefs.previews) Preview.stop(); else Preview.refresh(); } });
     Sheet.row(b, { ico: prefs.view === 'grid' ? 'list' : 'grid', label: prefs.view === 'grid' ? 'Ver em lista' : 'Ver em grade', onClick: () => { toggleView(); Sheet.close(); } });
     Sheet.row(b, { ico: 'refresh', label: 'Atualizar pasta', onClick: () => { Sheet.close(); B.load(B.path, false); } });
     Sheet.row(b, { ico: 'hq', label: 'Cor estável do vídeo', value: COLOR_MODES[prefs.colorFix || 'off'], chevron: true, onClick: () => colorMenu(browserMenu) });
+    Sheet.row(b, { ico: 'help', label: 'Atalhos de teclado', chevron: true, onClick: () => shortcutsModal(browserMenu) });
     // andamento da preparação de miniaturas/prévias em segundo plano
     const pg = el('div', 'sheet-note hidden'); b.appendChild(pg);
     api('pregen').then((r) => {
@@ -656,7 +839,7 @@ function colorMenu(back) {
 }
 setColorMode(prefs.colorFix || (IS_WIN_CHROMIUM ? 'strong' : 'off'));
 
-// modo discreto: esconde as miniaturas (nem baixa as imagens) — a prévia em vídeo continua funcionando
+// modo discreto: esconde e bloqueia o download das miniaturas — a prévia em vídeo continua funcionando
 function setDiscreet(on, announce = true) {
   prefs.discreet = on; savePrefs();
   document.body.classList.toggle('discreet', on);
@@ -664,7 +847,14 @@ function setDiscreet(on, announce = true) {
   b.innerHTML = icon(on ? 'eye-off' : 'eye');
   b.classList.toggle('on', on);
   b.title = on ? 'Mostrar miniaturas (D)' : 'Modo discreto: esconder miniaturas (D)';
-  if (announce) toast(on ? 'Modo discreto: miniaturas escondidas' : 'Miniaturas visíveis', null, null, 1800);
+  if (!on) {
+    document.querySelectorAll('img').forEach((img) => {
+      if (img._lazyThumb) { const { p, v, w } = img._lazyThumb; loadThumb(img, p, v, w); }
+    });
+  } else {
+    cancelPendingImages();
+  }
+  if (announce) toast(on ? 'Modo discreto: miniaturas ocultas' : 'Miniaturas visíveis', null, null, 1800);
 }
 $('#btn-discreet').onclick = () => setDiscreet(!prefs.discreet);
 setDiscreet(!!prefs.discreet, false);
@@ -680,12 +870,12 @@ const Search = {
     $('#scope-here').classList.toggle('hidden', !B.path);
     if (!B.path) this.setScope('all');
     $('#chip-media').classList.toggle('active', prefs.mediaOnly);
-    document.body.classList.add('lock');
+    syncBodyLock();
     pushLayer('search', () => this.hide());
     setTimeout(() => $('#search-input').focus(), 50);
     if ($('#search-input').value) this.run();
   },
-  hide() { Preview.stop(); Preview.schedule(500); this.open = false; $('#search').classList.add('hidden'); document.body.classList.remove('lock'); $('#search-input').blur(); },
+  hide() { Preview.stop(); Preview.schedule(500); this.open = false; $('#search').classList.add('hidden'); syncBodyLock(); $('#search-input').blur(); },
   close(silent) { if (silent) { dropLayer('search'); this.hide(); history.replaceState({ dir: B.path }, '', location.href); } else closeLayer('search'); },
   setScope(s) {
     this.scope = s;
@@ -1176,11 +1366,9 @@ const P = {
     player.classList.remove('hidden', 'max', 'mini', 'dragging', 'leaving', 'flip');
     if (this.morphing) player.classList.add('flip');
     player.style.transform = ''; player.style.opacity = '';
-    // páginas por cima da lista (Pessoas, Todas as tags) continuam travando a rolagem do fundo
-    const over = (typeof People !== 'undefined' && People.open) || (typeof TagIndex !== 'undefined' && TagIndex.open);
-    if (s === 'hidden') { player.classList.add('hidden'); document.body.classList.toggle('lock', !!over); Preview.schedule(500); return; }
+    if (s === 'hidden') { player.classList.add('hidden'); syncBodyLock(); Preview.schedule(500); return; }
     player.classList.add(s);
-    document.body.classList.toggle('lock', s === 'max' || !!over);
+    syncBodyLock();
     if (s === 'max') Preview.stop(); else Preview.schedule(500);
     if (s === 'max' && prev !== 'max') pushLayer('player', () => this.minimize(true));
     if (s === 'max') { player.scrollTop = 0; showControls(); }
@@ -1350,7 +1538,11 @@ const P = {
     }
     markPlaying(this.item && this.item.path);
     const i = this.index();
-        $('#btn-next').disabled = i < 0 || i >= list.length - 1;
+    const noNext = i < 0 || i >= list.length - 1;
+    const noPrev = i <= 0;
+    $('#btn-next').disabled = $('#b-next').disabled = noNext;
+    $('#btn-prev').disabled = $('#b-prev').disabled = noPrev;
+    $('#d-split') && $('#d-split').classList.toggle('hidden', !this.item || this.item.type !== 'video');
   },
   // aberto pela pesquisa/favoritos: carrega a pasta real do arquivo para "Nesta pasta" e próximo/anterior
   async loadSiblings(item) {
@@ -1564,6 +1756,7 @@ function updateTime() {
     $('#seek-prog').style.width = pct + '%'; $('#seek-knob').style.left = pct + '%';
     $('#mini-prog').style.width = pct + '%';
     $('#t-cur').textContent = fmtTime(t);
+    $('#seek').setAttribute('aria-valuenow', String(Math.round(pct)));
   }
 }
 function updateBuffer() {
@@ -1632,6 +1825,11 @@ $('#upnext-cancel').onclick = (e) => { e.stopPropagation(); P.cancelUpnext(); sh
 $('#upnext-go').onclick = (e) => { e.stopPropagation(); const i = P.index(); P.cancelUpnext(); if (i >= 0) P.open(P.siblings[i + 1]); };
 $('#d-download').onclick = () => P.item && (location.href = fileUrl(P.item.path, { download: 1 }));
 $('#d-fav').onclick = () => P.item && Fav.toggle(P.item.path, P.item.name);
+$('#d-split') && ($('#d-split').onclick = () => {
+  if (!P.item) return;
+  const it = P.item; const at = P.time();
+  P.close(); whenHistoryIdle(() => Split.add(it, at));
+});
 $('#d-link').onclick = () => P.item && copyText(location.origin + fileUrl(P.item.path));
 $('#d-folder').onclick = () => { if (!P.item) return; const d = dirname(P.item.path); P.minimize(); setTimeout(() => B.load(d), 50); };
 if (!(document.pictureInPictureEnabled || video.webkitSupportsPresentationMode)) $('#btn-pip').classList.add('hidden');
@@ -1663,6 +1861,24 @@ document.addEventListener('webkitfullscreenchange', () => { if (!document.webkit
 function settingsMenu() {
   if (!P.item || !P.info) return;
   const info = P.info;
+  const modeShort = { direct: 'Direto', remux: 'Remux', hls: 'Convertido' }[P.mode] || '';
+  const diag = () => Sheet.open((b) => {
+    Sheet.header(b, 'Avançado / Diagnóstico', main);
+    const modeTxt = { direct: 'Reprodução direta (arquivo original)', remux: 'Remux: vídeo original, áudio convertido', hls: 'Convertendo no servidor (ffmpeg)' }[P.mode];
+    b.appendChild(el('div', 'sheet-note', `${esc(modeTxt || '')}<br>${esc(info.format)} · ${info.video ? esc(info.video.codec) + ' ' + info.video.width + '×' + info.video.height : 'áudio'}${info.audio[P.audio] ? ' · ' + esc(info.audio[P.audio].codec) : ''}${info.bitrate ? ' · ' + Math.round(info.bitrate / 1000) + ' kb/s' : ''}`));
+    if (info.video) {
+      const so = screen.orientation ? screen.orientation.type : '?';
+      b.appendChild(el('div', 'sheet-note', `Exibido: ${video.videoWidth}×${video.videoHeight}${info.video.rotation ? ` (rotação ${info.video.rotation}°)` : ''} · ${P.isPortrait() ? 'vertical' : 'horizontal'}` +
+        (P.fs ? ` · tela cheia: pedida ${P.orient === 'portrait' ? 'em pé' : 'deitada'}, atual ${so}${P.canLock() ? '' : ' (sem trava)'}` : '')));
+      if (P.lockLog.length || IS_WEBVIEW) {
+        const chrome = (/Chrome\/(\d+)/.exec(navigator.userAgent) || [])[1];
+        const fsEl = document.fullscreenElement ? document.fullscreenElement.tagName.toLowerCase() : 'nenhum';
+        b.appendChild(el('div', 'sheet-note', esc(`Chrome ${chrome || '?'}${IS_WEBVIEW ? ' (navegador de app/WebView)' : ''} · tela cheia ${P.fs ? (P.nativeFs ? 'do sistema' : 'própria') : '-'} · fullscreen: ${fsEl} · ${isSecureContext ? 'https' : 'http'}`) + '<br>' +
+          P.lockLog.map((l) => esc(`${l.why}: ${l.want} → ${l.res}${l.ms != null ? ` (${l.ms}ms)` : ''}`)).join('<br>')));
+      }
+    }
+    if (P.mode !== 'hls') Sheet.row(b, { ico: 'refresh', label: 'Problemas? Forçar conversão', onClick: () => { Sheet.close(); const t = P.time(); P.mode = 'hls'; P.load(t); } });
+  });
   const main = () => Sheet.open((b) => {
     const qLabel = P.quality ? `${P.quality}p` : (info.video ? `Original (${Math.min(info.video.width, info.video.height)}p)` : 'Original');
     const tr = P.subTracks().find((t) => t.key === P.subSel);
@@ -1681,20 +1897,7 @@ function settingsMenu() {
       whenHistoryIdle(() => { P.close(); whenHistoryIdle(() => Split.add(it, at)); });
     } });
     if (!$('#btn-pip').classList.contains('hidden')) Sheet.row(b, { ico: 'pip', label: 'Picture-in-picture', onClick: () => { Sheet.close(); togglePiP(); } });
-    const modeTxt = { direct: 'Reprodução direta (arquivo original)', remux: 'Remux: vídeo original, áudio convertido', hls: 'Convertendo no servidor (ffmpeg)' }[P.mode];
-    b.appendChild(el('div', 'sheet-note', `${esc(modeTxt || '')}<br>${esc(info.format)} · ${info.video ? esc(info.video.codec) + ' ' + info.video.width + '×' + info.video.height : 'áudio'}${info.audio[P.audio] ? ' · ' + esc(info.audio[P.audio].codec) : ''}${info.bitrate ? ' · ' + Math.round(info.bitrate / 1000) + ' kb/s' : ''}`));
-    if (info.video) {
-      const so = screen.orientation ? screen.orientation.type : '?';
-      b.appendChild(el('div', 'sheet-note', `Exibido: ${video.videoWidth}×${video.videoHeight}${info.video.rotation ? ` (rotação ${info.video.rotation}°)` : ''} · ${P.isPortrait() ? 'vertical' : 'horizontal'}` +
-        (P.fs ? ` · tela cheia: pedida ${P.orient === 'portrait' ? 'em pé' : 'deitada'}, atual ${so}${P.canLock() ? '' : ' (sem trava)'}` : '')));
-      if (P.lockLog.length || IS_WEBVIEW) {
-        const chrome = (/Chrome\/(\d+)/.exec(navigator.userAgent) || [])[1];
-        const fsEl = document.fullscreenElement ? document.fullscreenElement.tagName.toLowerCase() : 'nenhum';
-        b.appendChild(el('div', 'sheet-note', esc(`Chrome ${chrome || '?'}${IS_WEBVIEW ? ' (navegador de app/WebView)' : ''} · tela cheia ${P.fs ? (P.nativeFs ? 'do sistema' : 'própria') : '-'} · fullscreen: ${fsEl} · ${isSecureContext ? 'https' : 'http'}`) + '<br>' +
-          P.lockLog.map((l) => esc(`${l.why}: ${l.want} → ${l.res}${l.ms != null ? ` (${l.ms}ms)` : ''}`)).join('<br>')));
-      }
-    }
-    if (P.mode !== 'hls') Sheet.row(b, { ico: 'refresh', label: 'Problemas? Forçar conversão', onClick: () => { Sheet.close(); const t = P.time(); P.mode = 'hls'; P.load(t); } });
+    Sheet.row(b, { ico: 'info', label: 'Avançado / Diagnóstico', value: modeShort, chevron: true, onClick: diag });
   });
   const audioLabel = (a) => a ? ([langName(a.lang), a.title].filter(Boolean).join(' — ') || `Faixa ${a.index + 1}`) + ` (${a.codec}${a.channels ? ' ' + a.channels + 'ch' : ''})` : '';
   const quality = () => Sheet.open((b) => {
@@ -2054,10 +2257,21 @@ seekEl.addEventListener('pointercancel', (e) => seekEnd(e, false));
   player.addEventListener('pointercancel', end);
 })();
 
-// ---------- teclado (estilo YouTube)
+// ---------- teclado (estilo YouTube + Escape unificado)
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input[type=search], input[type=text], textarea')) return;
+  if (e.key === 'Escape') {
+    if (Sheet.isOpen) { e.preventDefault(); e.stopImmediatePropagation(); Sheet.close(); return; }
+    const fz = document.querySelector('.fz');
+    if (fz) { e.preventDefault(); e.stopImmediatePropagation(); const cl = fz.querySelector('.fz-close'); if (cl) cl.click(); else closeLayer('fzoom'); return; }
+    if (typeof Compress !== 'undefined' && Compress.openPanel) { e.preventDefault(); e.stopImmediatePropagation(); Compress.close(); return; }
+    if (Search.open) { e.preventDefault(); e.stopImmediatePropagation(); Search.close(); return; }
+    if (typeof TagIndex !== 'undefined' && TagIndex.open) { e.preventDefault(); e.stopImmediatePropagation(); TagIndex.close(); return; }
+    if (typeof People !== 'undefined' && People.open) { e.preventDefault(); e.stopImmediatePropagation(); People.close(); return; }
+  }
+  if (e.target.matches('input, textarea, select, [contenteditable="true"]')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '?' && !Sheet.isOpen) { e.preventDefault(); shortcutsModal(); return; }
+  if (Sheet.isOpen || (typeof Compress !== 'undefined' && Compress.openPanel)) return;
   if (e.key === '/' && P.state !== 'max' && !Gallery.open) { e.preventDefault(); Search.show(); return; }
   if ((e.key === 'd' || e.key === 'D') && P.state !== 'max' && !Gallery.open && !Split.open) { e.preventDefault(); setDiscreet(!prefs.discreet); return; }
   if (!P.item) return;

@@ -9,6 +9,9 @@ const TagIndex = (() => {
 
   function build() {
     root = el('div', 'tagsp hidden');
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', 'Todas as pessoas e tags');
     root.innerHTML = `
       <div class="tp-bar">
         <button class="icon-btn tp-close" aria-label="Voltar">${icon('back')}</button>
@@ -43,14 +46,14 @@ const TagIndex = (() => {
       kb.appendChild(c);
     }
     root.classList.remove('hidden');
-    document.body.classList.add('lock');
+    syncBodyLock();
     pushLayer('tagsall', hide);
     renderList();
     await sys.load(); // lista atualizada (contagens)
     if (open) renderList();
     if (!IS_TOUCH) setTimeout(() => $('.tp-search input', root).focus(), 60);
   }
-  function hide() { open = false; root.classList.add('hidden'); document.body.classList.toggle('lock', P.state === 'max' || Search.open || (typeof People !== 'undefined' && People.open)); }
+  function hide() { open = false; root.classList.add('hidden'); syncBodyLock(); }
   function close() { if (open) closeLayer('tagsall'); }
 
   async function toggleFav(t) {
@@ -119,16 +122,18 @@ const TagIndex = (() => {
       const sec = el('section', 'tp-sec'); sec.dataset.letter = l;
       sec.appendChild(el('h3', 'tp-letter', l));
       for (const t of groups.get(l)) {
-        const r = el('button', 'tp-row' + (t.count ? '' : ' empty'));
+        const r = el('div', 'tp-row' + (t.count ? '' : ' empty'));
+        r.setAttribute('role', 'button'); r.tabIndex = 0; r.style.cursor = 'pointer';
         const alias = ql && !sys.key(t.name).includes(ql) ? (t.aliases || []).find((a) => sys.key(a).includes(ql)) : null;
         r.innerHTML = `${people ? sys.dot(t, 'tp-av') : sys.dot(t)}<span class="tp-name">${esc(t.name)}${alias ? `<small> · ${esc(alias)}</small>` : ''}</span>`
           + `${people && !t.person && Admin.logged ? `<span class="tp-off" title="Não é usado no reconhecimento facial (só pelo nome)">fora do reconhecimento</span>` : ''}<span class="tp-count">${t.count}</span>`;
         r.onclick = () => { close(); whenHistoryIdle(() => sys.openView(t.name)); };
+        r.onkeydown = (ev) => { if (ev.target === r && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); r.click(); } };
         if (Admin.logged) {
-          const st = el('span', 'icon-btn tp-star' + (t.fav ? ' on' : ''), `<svg><use href="#i-${t.fav ? 'star' : 'star-o'}"/></svg>`);
-          st.title = t.fav ? 'Tirar das favoritas' : 'Favoritar';
+          const st = el('button', 'icon-btn tp-star' + (t.fav ? ' on' : ''), `<svg><use href="#i-${t.fav ? 'star' : 'star-o'}"/></svg>`);
+          st.title = t.fav ? 'Tirar das favoritas' : 'Favoritar'; st.setAttribute('aria-label', st.title);
           st.onclick = (ev) => { ev.stopPropagation(); toggleFav(t); };
-          const more = el('span', 'icon-btn tp-more', icon('more')); more.title = 'Cor, renomear, juntar, excluir…';
+          const more = el('button', 'icon-btn tp-more', icon('more')); more.title = 'Cor, renomear, juntar, excluir…'; more.setAttribute('aria-label', more.title);
           more.onclick = (ev) => { ev.stopPropagation(); sys.manage(t, null); };
           r.append(st, more);
         } else if (t.fav) r.insertAdjacentHTML('beforeend', '<svg class="fav-star"><use href="#i-star"/></svg>');

@@ -108,7 +108,7 @@ const Split = (() => {
           <button class="icon-btn s-ff" title="+10s">${icon('ff')}</button>
           <span class="s-time">0:00</span>
           <div class="s-seek"><div class="s-buf"></div><div class="s-prog"></div></div>
-          <span class="s-mute" title="Som">${icon('mute')}</span>
+          <button class="icon-btn s-mute" title="Ativar/silenciar som" aria-label="Ativar/silenciar som">${icon('mute')}</button>
         </div>
       </div>`;
     const v = $('video', el0);
@@ -138,7 +138,7 @@ const Split = (() => {
       const at = t.ctl.time(); const it = t.item;
       close(); whenHistoryIdle(() => P.open(it, { from: at }));
     });
-    on('.s-mute', () => setFocus(t));
+    on('.s-mute', () => { if (focus === t && !v.muted) v.muted = true; else setFocus(t); });
     $('.s-seek', el0).addEventListener('click', (e) => {
       e.stopPropagation();
       const r = e.currentTarget.getBoundingClientRect();
@@ -183,7 +183,7 @@ const Split = (() => {
     Preview.stop();
     const go = () => {
       root.classList.remove('hidden');
-      document.body.classList.add('lock');
+      syncBodyLock();
       pushLayer('split', hide);
       layout();
       if (then) then();
@@ -196,7 +196,7 @@ const Split = (() => {
     tiles.forEach((t) => t.el.remove()); tiles = []; focus = null;
     grid.classList.remove('has-solo');
     root.classList.add('hidden');
-    document.body.classList.toggle('lock', P.state === 'max' || Search.open);
+    syncBodyLock();
   }
   function close() { if (open) closeLayer('split'); }
 
@@ -233,14 +233,14 @@ const Split = (() => {
   }
 
   if (IS_TOUCH) $('.split-hint').textContent = 'Toque num vídeo para ouvir o som dele · toque duplo amplia';
-  let lastTap = 0;
+  let lastTap = 0; let lastTile = null;
   grid.addEventListener('pointerup', (e) => {
-    // toque duplo no celular (o dblclick nem sempre dispara em toque)
+    // toque duplo no celular (verifica se o segundo toque foi no mesmo vídeo)
     if (e.pointerType === 'mouse') return;
     const tile = e.target.closest('.s-tile'); if (!tile || e.target.closest('button, .s-seek')) return;
     const now = Date.now();
-    if (now - lastTap < 300) { tile.classList.toggle('solo'); grid.classList.toggle('has-solo', tile.classList.contains('solo')); lastTap = 0; }
-    else lastTap = now;
+    if (now - lastTap < 300 && lastTile === tile) { tile.classList.toggle('solo'); grid.classList.toggle('has-solo', tile.classList.contains('solo')); lastTap = 0; lastTile = null; }
+    else { lastTap = now; lastTile = tile; }
   });
   $('#split-add').onclick = (e) => { e.stopPropagation(); picker(); };
   $('#split-close').onclick = () => close();
@@ -250,7 +250,7 @@ const Split = (() => {
     $('#split-playall').innerHTML = `${icon(anyPlaying ? 'play' : 'pause')}<span>${anyPlaying ? 'Reproduzir todos' : 'Pausar todos'}</span>`;
   };
   document.addEventListener('keydown', (e) => {
-    if (!open || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input')) return;
+    if (!open || Sheet.isOpen || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input, textarea, select')) return;
     const k = e.key; let handled = true;
     if (/^[1-4]$/.test(k) && tiles[+k - 1]) setFocus(tiles[+k - 1]);
     else if ((k === ' ' || k === 'k') && focus) (focus.v.paused ? focus.v.play() : focus.v.pause());

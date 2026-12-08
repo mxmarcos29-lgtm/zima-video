@@ -70,6 +70,8 @@
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/></symbol>
   <symbol id="i-speed" viewBox="0 0 24 24"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><path d="M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"/></symbol>
 </svg>
 
 <div id="app">
@@ -77,6 +79,10 @@
   <aside id="sidebar" class="sidebar" aria-label="Navegação">
     <button class="side-brand" id="side-brand"><img src="icon.svg" alt=""><span>Zima Video</span></button>
     <nav id="side-body"></nav>
+    <div class="side-foot" id="side-foot">
+      <button class="side-link" id="side-theme"><svg><use href="#i-palette"/></svg><span>Aparência</span></button>
+      <button class="side-link" id="side-keys"><svg><use href="#i-help"/></svg><span>Atalhos</span><kbd>?</kbd></button>
+    </div>
   </aside>
   <header class="topbar">
     <button class="icon-btn" id="btn-up" aria-label="Voltar"><svg><use href="#i-back"/></svg></button>
@@ -86,9 +92,11 @@
     <button class="icon-btn" id="btn-search" aria-label="Pesquisar"><svg><use href="#i-search"/></svg></button>
     <button class="icon-btn" id="btn-discreet" aria-label="Modo discreto" title="Modo discreto: esconder miniaturas (D)"><svg><use href="#i-eye"/></svg></button>
     <button class="icon-btn" id="btn-view" aria-label="Alterar visualização"><svg><use href="#i-grid"/></svg></button>
+    <button class="icon-btn desk-top-btn" id="btn-theme" aria-label="Aparência e tema" title="Aparência e tema"><svg><use href="#i-palette"/></svg></button>
+    <button class="icon-btn desk-top-btn" id="btn-help" aria-label="Atalhos de teclado" title="Atalhos de teclado (?)"><svg><use href="#i-help"/></svg></button>
     <button class="icon-btn" id="btn-menu" aria-label="Opções"><svg><use href="#i-more"/></svg></button>
   </header>
-  <nav class="crumbs" id="crumbs"></nav>
+  <nav class="crumbs" id="crumbs" aria-label="Caminho"></nav>
   <main id="browser">
     <section id="tag-home" class="tag-home hidden"><h2>Pessoas</h2><div class="chips-row" id="tag-home-list"></div></section>
     <section id="label-home" class="tag-home hidden"><h2>Tags</h2><div class="chips-row" id="label-home-list"></div></section>
@@ -100,6 +108,13 @@
       <h2>Continuar assistindo</h2>
       <div class="hscroll" id="continue-list"></div>
     </section>
+    <div id="quickbar" class="quickbar hidden">
+      <div class="qb-filters" id="qb-filters" role="group" aria-label="Filtrar visualizações"></div>
+      <label class="qb-sort">
+        <svg aria-hidden="true"><use href="#i-sort"/></svg>
+        <select id="qb-sort-sel" aria-label="Ordenar por"></select>
+      </label>
+    </div>
     <div id="vf-bar" class="tag-filter hidden"></div>
     <div id="tag-filter" class="tag-filter hidden"></div>
     <div id="label-filter" class="tag-filter hidden"></div>
@@ -108,8 +123,16 @@
     <div id="loading" class="loading hidden"><div class="spinner"></div></div>
   </main>
 
+  <!-- ============ BARRA INFERIOR (celular) ============ -->
+  <nav id="mob-nav" class="mob-nav" aria-label="Navegação rápida">
+    <button class="mob-tab active" id="mn-home"><svg><use href="#i-home"/></svg><span>Início</span></button>
+    <button class="mob-tab" id="mn-search"><svg><use href="#i-search"/></svg><span>Buscar</span></button>
+    <button class="mob-tab" id="mn-people"><svg><use href="#i-person"/></svg><span>Pessoas</span></button>
+    <button class="mob-tab" id="mn-more"><svg><use href="#i-settings"/></svg><span>Ajustes</span></button>
+  </nav>
+
   <!-- ============ PESQUISA ============ -->
-  <div id="search" class="search hidden">
+  <div id="search" class="search hidden" role="dialog" aria-modal="true" aria-label="Pesquisar">
     <div class="search-bar">
       <button class="icon-btn" id="search-close" aria-label="Fechar pesquisa"><svg><use href="#i-back"/></svg></button>
       <input id="search-input" type="search" placeholder="Pesquisar arquivos e pastas" autocomplete="off" enterkeyhint="search">
@@ -120,7 +143,7 @@
       <button class="chip" data-scope="all">Tudo</button>
       <button class="chip" id="chip-media">Somente mídia</button>
     </div>
-    <div class="search-status" id="search-status"></div>
+    <div class="search-status" id="search-status" role="status" aria-live="polite"></div>
     <ul class="list" id="search-results"></ul>
   </div>
 
@@ -164,11 +187,11 @@
           <button class="icon-btn" id="btn-fs" aria-label="Tela cheia"><svg><use href="#i-fs"/></svg></button>
         </div>
       </div>
-      <div class="seek" id="seek">
+      <div class="seek" id="seek" role="slider" aria-label="Linha do tempo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <div class="seek-tooltip" id="seek-tip"><div class="sb-tile"></div><img id="seek-img" alt=""><span id="seek-time">0:00</span></div>
         <div class="seek-track"><div class="seek-buf" id="seek-buf"></div><div class="seek-hover" id="seek-hover"></div><div class="seek-prog" id="seek-prog"></div><div class="seek-knob" id="seek-knob"></div></div>
       </div>
-      <div class="upnext hidden" id="upnext">
+      <div class="upnext hidden" id="upnext" role="status" aria-live="polite">
         <div class="upnext-label">A seguir em <b id="upnext-count">5</b></div>
         <div class="upnext-title" id="upnext-title"></div>
         <div class="upnext-btns"><button class="btn" id="upnext-cancel">Cancelar</button><button class="btn primary" id="upnext-go">Reproduzir agora</button></div>
@@ -186,9 +209,10 @@
       <h1 id="d-title"></h1>
       <div class="d-meta" id="d-meta"></div>
       <div class="d-actions">
+        <button class="pill-btn" id="d-fav"><svg><use href="#i-star-o"/></svg>Favoritar</button>
+        <button class="pill-btn" id="d-split"><svg><use href="#i-split"/></svg>Tela dividida</button>
         <button class="pill-btn" id="d-download"><svg><use href="#i-download"/></svg>Baixar</button>
         <button class="pill-btn" id="d-link"><svg><use href="#i-link"/></svg>Copiar link</button>
-        <button class="pill-btn" id="d-fav"><svg><use href="#i-star-o"/></svg>Favoritar</button>
         <button class="pill-btn" id="d-folder"><svg><use href="#i-folder"/></svg>Abrir pasta</button>
       </div>
       <h2 class="d-next-h">Nesta pasta</h2>
@@ -197,7 +221,7 @@
   </section>
 
   <!-- ============ VISUALIZADOR DE IMAGEM ============ -->
-  <div id="gallery" class="gallery hidden" role="dialog" aria-label="Fotos">
+  <div id="gallery" class="gallery hidden" role="dialog" aria-modal="true" aria-label="Fotos">
     <div class="g-track" id="g-track"></div>
     <div class="g-top">
       <button class="icon-btn" id="g-close" aria-label="Fechar"><svg><use href="#i-back"/></svg></button>
@@ -224,7 +248,7 @@
   </div>
 
   <!-- ============ TELA DIVIDIDA ============ -->
-  <div id="split" class="split hidden" role="dialog" aria-label="Tela dividida">
+  <div id="split" class="split hidden" role="dialog" aria-modal="true" aria-label="Tela dividida">
     <div class="split-bar">
       <button class="icon-btn" id="split-close" aria-label="Fechar tela dividida"><svg><use href="#i-back"/></svg></button>
       <div class="split-title">Tela dividida <span id="split-count"></span></div>
@@ -238,9 +262,9 @@
 
   <!-- ============ BOTTOM SHEET ============ -->
   <div id="sheet-backdrop" class="sheet-backdrop hidden"></div>
-  <div id="sheet" class="sheet hidden" role="dialog"><div class="sheet-handle"></div><div id="sheet-body"></div></div>
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"><div class="sheet-handle"></div><div id="sheet-body"></div></div>
 
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="app.js"></script>
 <script src="gallery.js"></script>
