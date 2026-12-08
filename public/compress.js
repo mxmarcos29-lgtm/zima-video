@@ -11,7 +11,7 @@ const Compress = (() => {
   const QUAL = [['alta', 'Visualmente igual', 'VMAF 95 — não dá para ver diferença (recomendado)'], ['equilibrada', 'Equilibrada', 'VMAF 93 — diferença só olhando de perto'],
     ['economica', 'Econômica', 'VMAF 90 — menor ainda; boa para celular']];
   const RES = [[0, 'Manter'], [1080, 'Até 1080p'], [720, 'Até 720p']];
-  const WHERE = [['auto', 'Automático', 'No PC (ajudante) quando ele está ligado; senão no NAS'], ['pc', 'Só no PC', 'Espera o ajudante do PC'], ['nas', 'No NAS', 'Mais lento; não precisa do PC']];
+  const WHERE = [['auto', 'Automático', 'No PC (ajudante). O NAS só comprime se nenhum PC aparecer por 3 dias'], ['pc', 'Só no PC', 'Espera o ajudante do PC'], ['nas', 'No NAS', 'Mais lento e usa vários GB de memória do NAS']];
   const opts = Object.assign({ preset: 'h265', quality: 'alta', maxh: 0, where: 'auto', trash: true, measure: false, force: false }, store.get('compressOpts', {}));
   if (opts.minSave == null) opts.minSave = 10;
   if (!opts.q2) { opts.measure = true; opts.q2 = 1; } // qualidade em primeiro lugar volta a ser o padrão

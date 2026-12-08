@@ -1582,13 +1582,36 @@ let clusterRebuildTimer = null;
 let faceVer = 0;               // muda quando chegam ou saem rostos
 let peopleVer = 0;             // muda a cada alteração em people.json
 let protoSeq = 0;
-const groupRows = new Map();   // rel -> [{ key, rel, ids, mean, n, sims: Map(tag -> [versão, semelhança]) }]
+const groupRows = new Map();   // rel -> [{ key, rel, ids, mean, n, simV, simVer }] (semelhança a cada pessoa, em tabela compacta)
 const b64ToEmb = (b) => { const buf = Buffer.from(b, 'base64'); return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)); };
 const embToB64 = (e) => Buffer.from(e.buffer, e.byteOffset, e.byteLength).toString('base64');
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 const videoFile = (rel) => path.join(PEOPLE_DIR, 'v', sha1(rel).slice(0, 2), sha1(rel) + '.json');
 
+// Assinatura do rosto guardada na memória em 8 bits (512 bytes em vez de 2 KB): o NAS guarda dezenas de
+// milhares de rostos. A diferença na semelhança entre dois rostos fica abaixo de 0,005 (os limites são ~0,4).
+// O arquivo em disco continua com a assinatura completa (32 bits).
+class Face {
+  #q; #s;
+  constructor(o) {
+    for (const k of ['id', 't', 'score', 'n', 'g', 'q']) if (o[k] !== undefined) this[k] = o[k];
+    this.emb = o.emb;
+  }
+  set emb(e) {
+    let m = 0; for (let i = 0; i < e.length; i++) { const a = Math.abs(e[i]); if (a > m) m = a; }
+    const s = m > 0 ? 127 / m : 1; const q = new Int8Array(e.length);
+    for (let i = 0; i < e.length; i++) q[i] = Math.round(e[i] * s);
+    this.#q = q; this.#s = s;
+  }
+  get emb() { const q = this.#q; const k = 1 / this.#s; const e = new Float32Array(q.length); for (let i = 0; i < q.length; i++) e[i] = q[i] * k; return e; }
+  // semelhança direta (sem montar a assinatura completa) com uma assinatura em 32 bits
+  dotWith(v) { const q = this.#q; let s = 0; for (let i = 0; i < q.length; i++) s += q[i] * v[i]; return s / this.#s; }
+  toJSON() { return { id: this.id, t: this.t, score: this.score, n: this.n, g: this.g, q: this.q }; }
+}
+const toFace = (f) => (f instanceof Face ? f : new Face(f));
+
 function indexFaces(rel, rec) {
+  if (rec && rec.faces) rec.faces = rec.faces.map(toFace);
   const old = faceVideos.get(rel);
   if (old) for (const f of old.faces) faceById.delete(f.id);
   groupRows.delete(rel); faceVer++;
@@ -1668,9 +1691,17 @@ async function peopleRelocate(pairs, removed = []) {
     const n = map(rel);
     const gone = removed.some((a) => rel === a || rel.startsWith(a + '/'));
     if (n === null && !gone) continue;
-    fs.rm(videoFile(rel), { force: true }, () => {});
+    const oldFile = videoFile(rel);
     indexFaces(rel, null);
-    if (n !== null) { indexFaces(n, rec); await saveFaceVideo(n, rec); }
+    if (n !== null) {
+      // o arquivo de rostos vai para o caminho novo sem regravar as assinaturas (ficam completas, em 32 bits)
+      try {
+        const j = JSON.parse(await fsp.readFile(oldFile, 'utf8')); j.path = n;
+        await fsp.mkdir(path.dirname(videoFile(n)), { recursive: true }); await saveJSON(videoFile(n), j);
+      } catch { await saveFaceVideo(n, rec); }
+      indexFaces(n, rec);
+    }
+    fs.rm(oldFile, { force: true }, () => {});
   }
 }
 
@@ -1682,7 +1713,7 @@ function rowsOf(rel) {
   let r = groupRows.get(rel);
   if (r === undefined) {
     const gs = videoGroups(rel);
-    r = gs ? gs.map((g, i) => ({ key: `${rel}#${i}`, rel, ids: g.ids, mean: g.mean, n: g.n, q: g.q, sims: new Map() })) : [];
+    r = gs ? gs.map((g, i) => ({ key: `${rel}#${i}`, rel, ids: g.ids, mean: g.mean, n: g.n, q: g.q })) : [];
     groupRows.set(rel, r);
   }
   return r;
@@ -1718,23 +1749,24 @@ function protosOf(tag) {
   const key = ids.join(',') + '|' + nids.join(',');
   if (c && c.key === key) { c.pv = peopleVer; c.fv = faceVer; return c; }
   const faces = ids.map((id) => faceById.get(id).face);
+  const E = new Map(faces.map((f) => [f.id, f.emb])); // assinaturas montadas uma vez só
   const negs = pickDiverse(nids.map((id) => faceById.get(id).face.emb), 60);
   const bad = new Set();
   let good = faces;
   if (faces.length >= 3) {
     // centro robusto: média dos rostos mais "concordantes" (cada um comparado com todos os outros)
-    const agree = faces.map((f, i) => { const xs = faces.map((g, j) => (i === j ? -1 : dot(f.emb, g.emb))).sort((a, b) => b - a); const k = Math.max(1, Math.ceil((faces.length - 1) / 2)); return xs.slice(0, k).reduce((a, b) => a + b, 0) / k; });
+    const agree = faces.map((f, i) => { const xs = faces.map((g, j) => (i === j ? -1 : dot(E.get(f.id), E.get(g.id)))).sort((a, b) => b - a); const k = Math.max(1, Math.ceil((faces.length - 1) / 2)); return xs.slice(0, k).reduce((a, b) => a + b, 0) / k; });
     const sorted = [...agree].sort((a, b) => a - b);
     const med = sorted[Math.floor(sorted.length / 2)];
     for (let i = 0; i < faces.length; i++) {
-      const negHit = negs.length ? refSim(faces[i].emb, negs) : -1;
+      const negHit = negs.length ? refSim(E.get(faces[i].id), negs) : -1;
       if (agree[i] < Math.max(0.28, med - 0.18) || negHit >= 0.6) bad.add(faces[i].id);
     }
     if (bad.size < faces.length) good = faces.filter((f) => !bad.has(f.id)); else bad.clear();
   }
   const sum = new Float32Array(512);
-  for (const f of good) { const w = Math.max(0.05, f.q != null ? f.q : 0.6) ** 2; for (let i = 0; i < 512; i++) sum[i] += f.emb[i] * w; }
-  c = { key, pv: peopleVer, fv: faceVer, ver: ++protoSeq, embs: pickDiverse(good.map((f) => f.emb), 12), center: good.length ? normalized(sum) : null, negs, bad };
+  for (const f of good) { const w = Math.max(0.05, f.q != null ? f.q : 0.6) ** 2; const e = E.get(f.id); for (let i = 0; i < 512; i++) sum[i] += e[i] * w; }
+  c = { key, pv: peopleVer, fv: faceVer, ver: ++protoSeq, embs: pickDiverse(good.map((f) => E.get(f.id)), 12), center: good.length ? normalized(sum) : null, negs, bad };
   // limite próprio da pessoa: se rostos que você disse NÃO serem ela pontuam alto, a exigência sobe
   // (pessoas com sósias/irmãos ficam mais exigentes; as fáceis continuam no limite padrão)
   c.thr = FACE_MATCH;
@@ -1766,12 +1798,21 @@ function scoreFor(mean, p) {
   if (p.negs.length && refSim(mean, p.negs) >= sc - 0.02) sc -= 0.3; // parece mais com quem NÃO é ela
   return sc;
 }
+// cada pessoa tem uma coluna fixa; cada linha guarda a semelhança (32 bits) e a versão dos rostos de
+// referência usada no cálculo (antes era um Map por linha: ~500 MB com milhares de vídeos e centenas de pessoas)
+const simCol = new Map();
 function simTo(row, tag) {
   const p = protosOf(tag);
-  const c = row.sims.get(tag);
-  if (c && c[0] === p.ver) return c[1];
+  let i = simCol.get(tag); if (i === undefined) { i = simCol.size; simCol.set(tag, i); }
+  if (!row.simV || row.simV.length <= i) {
+    const n = Math.max(i + 1, simCol.size) + 8;
+    const v = new Float32Array(n); const ver = new Uint32Array(n);
+    if (row.simV) { v.set(row.simV); ver.set(row.simVer); }
+    row.simV = v; row.simVer = ver;
+  }
+  if (row.simVer[i] === p.ver) return row.simV[i];
   const v = scoreFor(row.mean, p);
-  row.sims.set(tag, [p.ver, v]);
+  row.simV[i] = v; row.simVer[i] = p.ver;
   return v;
 }
 // melhor pessoa para um rosto, exigindo uma folga sobre a segunda colocada (pessoas parecidas não se confundem)
@@ -2026,7 +2067,11 @@ let compressLocal = null;
 async function compressTick() {
   if (compressLocal) return;
   const db = await loadCompress();
-  const pcOn = Date.now() - lastCompressWorker < 3 * 60000;
+  // "Automático": o PC (com bastante memória) faz a compressão; o NAS só comprime sozinho se nenhum PC com o
+  // ajudante aparecer por 3 dias (comprimir no NAS usa vários GB de memória e deixa o NAS lento)
+  const w = await loadJSON(WORKER_FILE, { tokens: [] });
+  const pcRecent = (w.tokens || []).some((t) => t.compressSeen && Date.now() - t.compressSeen < 3 * 86400000);
+  const pcOn = pcRecent || Date.now() - lastCompressWorker < 3 * 60000;
   const canNas = (i) => i.preset !== 'av1' || nasEncoders.has('libsvtav1');
   const it = db.items.find((i) => i.status === 'queued' && canNas(i) && !compressExcluded(i.path) && (i.where === 'nas' || (i.where === 'auto' && !pcOn)));
   if (!it) return;
@@ -2484,7 +2529,7 @@ function videoGroups(rel) {
     if (!by.has(k)) by.set(k, { g: f.g, faces: [], sum: new Float32Array(512), n: 0 });
     const g = by.get(k); g.faces.push(f); g.n = Math.max(g.n, f.n || 1);
     const w = Math.max(0.05, f.q != null ? f.q : 0.6) ** 2; // rostos melhores pesam mais
-    for (let i = 0; i < 512; i++) g.sum[i] += f.emb[i] * w;
+    const e = f.emb; for (let i = 0; i < 512; i++) g.sum[i] += e[i] * w;
   }
   const out = [...by.values()].map((g) => {
     const m = g.g != null ? meta.get(g.g) : null;
@@ -2726,7 +2771,7 @@ async function requireWorker(req) {
   const t = (w.tokens || []).find((x) => x.hash.length === hash.length && crypto.timingSafeEqual(Buffer.from(x.hash), Buffer.from(hash)));
   if (!t) throw new HttpError(401, 'Código do ajudante inválido (gere outro no app)');
   t.lastSeen = Date.now(); lastWorkerSeen = Date.now();
-  if (req.headers['x-worker-compress']) lastCompressWorker = Date.now();
+  if (req.headers['x-worker-compress']) { lastCompressWorker = Date.now(); if (!t.compressSeen || Date.now() - t.compressSeen > 3600000) { t.compressSeen = Date.now(); workerSeenSave = 0; } }
   if (req.headers['x-worker-info']) t.info = String(req.headers['x-worker-info']).slice(0, 120);
   if (Date.now() - workerSeenSave > 30000) { workerSeenSave = Date.now(); await saveJSON(WORKER_FILE, w); }
   return t;
@@ -2809,7 +2854,8 @@ function migrateFaceIdentity(oldFaces, newFaces) {
   const mapId = new Map();
   for (const o of oldFaces) {
     let best = null; let bs = 0.55;
-    for (const n of newFaces) { const x = dot(o.emb, n.emb); if (x > bs) { bs = x; best = n; } }
+    const oe = o.emb;
+    for (const n of newFaces) { const x = dot(oe, n.emb); if (x > bs) { bs = x; best = n; } }
     if (best) mapId.set(o.id, best.id);
   }
   if (!mapId.size) return;
@@ -2831,7 +2877,7 @@ async function cropBytes(id) {
   if (cropMem.has(id)) { const b = cropMem.get(id); cropMem.delete(id); cropMem.set(id, b); return b; }
   let b; try { b = await fsp.readFile(path.join(PEOPLE_DIR, 'c', id.slice(0, 2), id + '.jpg')); } catch { return null; }
   cropMem.set(id, b); cropMemBytes += b.length;
-  while (cropMemBytes > 48 * 1024 * 1024 && cropMem.size) { const [k, v] = cropMem.entries().next().value; cropMem.delete(k); cropMemBytes -= v.length; }
+  while (cropMemBytes > 24 * 1024 * 1024 && cropMem.size) { const [k, v] = cropMem.entries().next().value; cropMem.delete(k); cropMemBytes -= v.length; }
   return b;
 }
 async function workerResult(body) {
@@ -2860,8 +2906,8 @@ async function workerResult(body) {
   const old = faceVideos.get(rel);
   if (old && !body.error) migrateFaceIdentity(old.faces, faces);
   if (old) for (const f of old.faces) fs.rm(path.join(PEOPLE_DIR, 'c', f.id.slice(0, 2), f.id + '.jpg'), { force: true }, () => {});
+  await saveFaceVideo(rel, rec); // antes de indexar: no disco vai a assinatura completa
   indexFaces(rel, rec);
-  await saveFaceVideo(rel, rec);
   workerJobs.delete(rel);
   scheduleLearn();
   return { ok: true, faces: faces.length };

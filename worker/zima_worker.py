@@ -437,7 +437,7 @@ class Helper:
                 par = max(1, min(int(self.cfg.get('parallel', 8)), LEVELS[self.level]['parallel']))
                 if mem_tight():   # memória do PC quase cheia: um leitor só, sem adiantar trechos
                     par = 1
-                while nxt < len(times) and len(pending) < par + 1:   # leitores trabalhando + 1 trecho pronto na fila
+                while nxt < len(times) and len(pending) < par * 2:   # o PC tem memória: adianta até 2 trechos por leitor
                     pending.append(ex.submit(self._grab_burst, url, times[nxt])); nxt += 1
                 burst = pending.popleft().result()
                 tb = time.time()
