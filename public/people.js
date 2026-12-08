@@ -111,7 +111,7 @@ const People = (() => {
     if (isDesk()) return renderDesk(body);
     // as perguntas vêm primeiro: o cruzamento com as tags pode aprender rostos e mudar grupos/sugestões
     const qs0 = await api('people/questions').catch(() => ({ questions: [], learned: 0, auto: 0 }));
-    const [st, cl, sg] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions')]);
+    const [st, cl, sg, am] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions'), api('people/automark').catch(() => null)]);
     if (qs0.learned) toast(`Aprendi ${qs0.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
     body.innerHTML = '';
@@ -134,6 +134,7 @@ const People = (() => {
     card.appendChild(btns);
     body.appendChild(card);
 
+    if (am) body.appendChild(autoCard(am));
     // --- perguntas do cruzamento tags x rostos
     if ((qs0.same || []).length) body.appendChild(sameSection(qs0.same));
     if (qs0.questions.length) body.appendChild(questionsSection(qs0));
@@ -228,6 +229,56 @@ const People = (() => {
   }
 
   // rostos de referência de uma pessoa (dá para remover um que foi marcado por engano)
+  // ---------- marcados sozinhos (muita certeza): liga/desliga e revisão
+  function autoCard(am) {
+    const card = el('div', 'pp-card pp-auto');
+    const n = am.total || 0;
+    card.innerHTML = `<div class="pp-auto-h">${icon('check')}<div><b>${n ? `${n} vídeo(s) marcados sozinhos` : 'Marcar sozinho quando tiver certeza'}</b><div class="pp-sub">${n ? 'Pessoas reconhecidas com muita certeza já foram marcadas e os rostos viraram referência. Confira quando quiser — desfazer ensina o reconhecimento.' : 'Quando o rosto é muito parecido com uma pessoa bem conhecida (e não se parece com mais ninguém), a pessoa é marcada no vídeo sem perguntar.'}</div></div></div>`;
+    const acts = el('div', 'pp-actions');
+    const sw = el('label', 'pd-check', `<input type="checkbox"${am.enabled ? ' checked' : ''}> Marcar sozinho quando tiver certeza`);
+    $('input', sw).onchange = async (e) => {
+      try { await apiPost('people/automark', null, { enabled: e.target.checked }); toast(e.target.checked ? 'Ligado: as pessoas com muita certeza são marcadas sozinhas' : 'Desligado: tudo vira sugestão para você confirmar'); if (e.target.checked) setTimeout(refresh, 4000); }
+      catch (er) { e.target.checked = !e.target.checked; toast(er.message); }
+    };
+    acts.appendChild(sw);
+    if (n) { const rb = el('button', 'btn primary', `Revisar (${n})`); rb.onclick = () => autoSheet(); acts.appendChild(rb); }
+    card.appendChild(acts);
+    return card;
+  }
+  async function autoSheet() {
+    let am = await api('people/automark');
+    Sheet.open((b) => {
+      Sheet.header(b, 'Marcados sozinhos');
+      b.appendChild(el('div', 'sheet-note', 'Toque no rosto para ampliar e no nome para ver no vídeo. ✕ tira a pessoa do vídeo e ensina que aquele rosto não é ela; ✓ confirma (e o rosto vira referência certa).'));
+      const top = el('div', 'pp-actions');
+      const okAll = el('button', 'btn', `${icon('check')}Está tudo certo`);
+      top.appendChild(okAll); b.appendChild(top);
+      const list = el('div', 'pp-sugs');
+      const left = () => list.querySelectorAll('.pp-sug').length;
+      const done = (row) => { row.remove(); okAll.textContent = left() ? 'Está tudo certo' : 'Pronto'; if (!left()) { Sheet.close(); refresh(); } };
+      for (const x of am.items) {
+        const row = el('div', 'pp-sug');
+        row.innerHTML = `<img data-crop="${x.face}" alt="" loading="lazy"><div class="pp-sug-t"><div class="pp-sug-n">${esc(stripExt(x.name))}</div><div class="pp-sug-m">${Tags.chip(x.tag)} <span>${pct(x.sim)} parecido</span><span>${ago(x.at)}</span></div></div>`;
+        const ok = el('button', 'icon-btn pp-ok', icon('check')); ok.title = 'Está certo';
+        ok.onclick = () => { done(row); apiPost('people/automark', null, { ok: [{ path: x.path, tag: x.tag }] }).catch((e) => toast(e.message)); };
+        const no = el('button', 'icon-btn', icon('close')); no.title = 'Não é esta pessoa (desfazer)';
+        no.onclick = () => { done(row); apiPost('people/automark', null, { undo: [{ path: x.path, tag: x.tag }] }).then((r) => Tags.apply(r), (e) => toast(e.message)); };
+        row.append(ok, no);
+        row.querySelector('.pp-sug-n').onclick = () => playFace(x.face);
+        row.querySelector('img').onclick = () => zoom([x.face], 0);
+        list.appendChild(row);
+      }
+      okAll.onclick = async () => {
+        const items = am.items.filter((x) => list.querySelector(`img[data-crop="${CSS.escape(x.face)}"]`));
+        okAll.disabled = true;
+        try { await apiPost('people/automark', null, { ok: items.map((x) => ({ path: x.path, tag: x.tag })) }); toast(`${items.length} confirmado(s)`); Sheet.close(); refresh(); }
+        catch (e) { okAll.disabled = false; toast(e.message); }
+      };
+      b.appendChild(list);
+      if (am.total > am.items.length) b.appendChild(el('div', 'sheet-note', `Mostrando os ${am.items.length} mais recentes de ${am.total}.`));
+    });
+  }
+
   function questionsSection(qd) {
     const sec = el('section', 'pp-sec pp-qs');
     sec.appendChild(el('h2', '', `Perguntas <small>${qd.total}</small>`));
@@ -818,10 +869,10 @@ const People = (() => {
 
   async function renderDesk(body) {
     const qd = await api('people/questions').catch(() => ({ questions: [], same: [], learned: 0, auto: 0, total: 0 }));
-    const [st, cl, sg, pr] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions'), api('people/persons')]);
+    const [st, cl, sg, pr, am] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions'), api('people/persons'), api('people/automark').catch(() => null)]);
     if (qd.learned) toast(`Aprendi ${qd.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
-    deskData = { qd, st, cl: cl.clusters, sg: sg.suggestions, persons: pr.persons };
+    deskData = { qd, st, cl: cl.clusters, sg: sg.suggestions, persons: pr.persons, am };
     if (deskView.person && !pr.persons.some((x) => x.tag === deskView.person)) deskView = 'review';
     for (const k of [...deskSel]) if (!sg.suggestions.some((x) => sKey(x) === k) && !String(k).startsWith('c:') && !String(k).startsWith('r:')) deskSel.delete(k);
     body.innerHTML = '';
@@ -904,6 +955,7 @@ const People = (() => {
       if (!(qd.same || []).length && !qd.questions.length && !sg.length) {
         main.appendChild(el('div', 'empty', `${icon('check')}Nada para revisar agora.<br><small>Conforme o ajudante analisa vídeos, aparecem aqui as sugestões e as dúvidas.</small>`));
       }
+      if (deskData.am) main.appendChild(autoCard(deskData.am));
       if ((qd.same || []).length) main.appendChild(sameSection(qd.same));
       if (qd.questions.length) main.appendChild(questionsSection(qd));
       if (sg.length) {

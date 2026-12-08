@@ -421,7 +421,7 @@ class Helper:
     def analyze(self, job):
         url = urljoin(self.cfg['server'] + '/', job['url'].lstrip('/'))
         # com placa de vídeo sobra fôlego: mais pontos por vídeo (acha quem aparece pouco)
-        times = sample_times(job.get('duration') or 0, self.cfg.get('frames', 48 if self.eng.gpu else 30), 5 if self.eng.gpu else 8)
+        times = sample_times(job.get('duration') or 0, self.cfg.get('frames', 64 if self.eng.gpu else 30), 5 if self.eng.gpu else 8)
         t0 = time.time()
         faces = []    # todas as detecções: {t, frame, box, emb, q, score, crop}
         nframes = 0; fid = 0

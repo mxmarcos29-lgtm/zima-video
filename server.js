@@ -1566,7 +1566,9 @@ fs.mkdirSync(path.join(PEOPLE_DIR, 'c'), { recursive: true });
 
 const faceVideos = new Map(); // path -> { key, at, frames, faces: [{ id, t, score, n, emb: Float32Array }] }
 const faceById = new Map();   // id -> { path, face }
-let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [] };
+let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [], autoMarked: {}, autoMark: true };
+// autoMarked: 'caminho|pessoa' -> { at, face, sim } (vídeos marcados sozinhos, com muita certeza; dá para desfazer);
+// autoMark: liga/desliga a marcação automática
 // nameExcluded: pastas fora da busca pelo nome do arquivo; nameIgnored: chave do nome -> nome ("não é nome de pessoa");
 // nameRejected: 'caminho|tag' -> 1 (o nome no arquivo não é esta pessoa)
 // auto: faceId -> tag (aprendido sozinho pelas tags); answered: 'path|tag' -> resposta do usuário;
@@ -1633,7 +1635,7 @@ function indexFaces(rel, rec) {
       }
     }
   } catch { /* sem dados */ }
-  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [] }; } catch { /* vazio */ }
+  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [], autoMarked: j.autoMarked || {}, autoMark: j.autoMark !== false }; } catch { /* vazio */ }
 })();
 async function saveFaceVideo(rel, rec) {
   const file = videoFile(rel);
@@ -2477,9 +2479,11 @@ async function applySuggestions(pairs) {
     // sugestão por rosto confirmada por você: esse rosto vira referência da pessoa (como "confirmar rostos"
     // no Google/Apple Fotos) — a pessoa passa a ser reconhecida em mais ângulos e situações
     if (face && faceById.has(face) && db.tags[t].person) {
-      const refs = peopleDb.refs[t] || (peopleDb.refs[t] = []);
-      if (!refs.includes(face) && refs.length < 80) { refs.push(face); delete peopleDb.auto[face]; delete peopleDb.ignored[face]; learned = true; }
+      delete peopleDb.blocked[`${t}|${face}`];
+      if ((peopleDb.refs[t] || []).includes(face)) { if (peopleDb.auto[face]) { delete peopleDb.auto[face]; learned = true; } } // aprendido e agora confirmado
+      else if (addRefSmart(t, [face], false, 1)) learned = true;
     }
+    delete peopleDb.autoMarked[`${rel}|${t}`];
   }
   if (learned) await savePeople();
   await saveTags();
@@ -2500,8 +2504,9 @@ async function nameFaces({ faces, name, apply = true }) {
   const perVid = {};
   const refs = ids.map((id) => faceById.get(id)).sort((a, b) => b.face.score - a.face.score)
     .filter((x) => (perVid[x.path] = (perVid[x.path] || 0) + 1) <= 3).slice(0, 24).map((x) => x.face.id);
-  peopleDb.refs[t] = [...new Set([...(peopleDb.refs[t] || []), ...refs])];
   for (const id of ids) { delete peopleDb.ignored[id]; delete peopleDb.blocked[`${t}|${id}`]; }
+  for (const id of refs) if ((peopleDb.refs[t] || []).includes(id)) delete peopleDb.auto[id];
+  addRefSmart(t, refs, false, refs.length);
   await savePeople();
   if (apply) await applySuggestions([...new Set(ids.map((id) => faceById.get(id).path))].map((p) => ({ path: p, tag: t })));
   return { ok: true, tag: t, ...(await listTags()) };
@@ -2517,7 +2522,35 @@ async function ignoreFaces({ faces }) {
 //  - se o vídeo tem várias pessoas e não dá para saber qual é, vira uma pergunta;
 //  - tag comum (não marcada como pessoa) cujos vídeos têm sempre o mesmo rosto: pergunta se é uma pessoa.
 const LEARN_SAMPLE = 80;      // vídeos por pessoa usados para comparar
-const LEARN_MAX_REFS = 40;    // limite de rostos de referência por pessoa
+const LEARN_MAX_REFS = 80;    // rostos aprendidos sozinhos por pessoa (dentro do total abaixo)
+const REFS_MAX = 140;         // rostos de referência por pessoa (confirmados + aprendidos)
+// Conjunto de referência que continua aprendendo: quando enche, o rosto aprendido mais "repetido" (o mais
+// parecido com outro da lista) dá lugar a um rosto novo que traga um visual diferente (ângulo, luz, idade).
+// Assim a pessoa nunca para de ser reforçada, sem a lista crescer sem fim.
+function refRedundancy(E, i) { let m = -1; for (let j = 0; j < E.length; j++) if (j !== i) { const x = dot(E[i], E[j]); if (x > m) m = x; } return m; }
+function addRefSmart(tag, ids, auto, max = 2) {
+  const refs = (peopleDb.refs[tag] || []).filter((id) => faceById.has(id));
+  peopleDb.refs[tag] = refs;
+  let n = 0;
+  for (const id of ids) {
+    if (n >= max) break;
+    if (refs.includes(id) || !faceById.has(id) || peopleDb.ignored[id] || peopleDb.blocked[`${tag}|${id}`]) continue;
+    const autoN = refs.reduce((a, x) => a + (peopleDb.auto[x] ? 1 : 0), 0);
+    if (refs.length >= REFS_MAX || (auto && autoN >= LEARN_MAX_REFS)) {
+      const E = refs.map((x) => faceById.get(x).face.emb);
+      const newE = faceById.get(id).face.emb;
+      let vi = -1; let vr = -2;
+      for (let i = 0; i < refs.length; i++) if (peopleDb.auto[refs[i]]) { const r = refRedundancy(E, i); if (r > vr) { vr = r; vi = i; } }
+      let nr = -1; for (const e of E) { const x = dot(newE, e); if (x > nr) nr = x; }
+      if (vi < 0 || (auto && nr >= vr)) continue; // o novo não acrescenta nada de diferente
+      delete peopleDb.auto[refs[vi]]; refs.splice(vi, 1);
+    }
+    refs.push(id);
+    if (auto) peopleDb.auto[id] = tag; else { delete peopleDb.auto[id]; delete peopleDb.ignored[id]; }
+    n++;
+  }
+  return n;
+}
 const LEARN_SURE = 0.56;      // pontuação para reforçar a referência com um vídeo novo
 function videoGroups(rel) {
   const rec = faceVideos.get(rel);
@@ -2547,7 +2580,68 @@ function scheduleLearn() { clearTimeout(learnTimer); learnTimer = setTimeout(war
 // deixa Pessoas pronta antes de alguém abrir: distribuição das pessoas, grupos sem nome e cruzamento com as tags
 async function warmPeople() {
   if (!faceVideos.size) return;
-  try { await loadTags(); allAssignments(); faceClusters(); await learnFromTags(); sameQuestions(); } catch (e) { console.error('pessoas', e); }
+  try { await loadTags(); allAssignments(); faceClusters(); await learnFromTags(); await autoMarkPass(); sameQuestions(); } catch (e) { console.error('pessoas', e); }
+}
+// Marcação automática: quando o reconhecimento tem MUITA certeza (bem acima do limite da pessoa e bem à frente
+// da segunda colocada, e a pessoa já é bem conhecida), marca a pessoa no vídeo sozinho e aprende o rosto.
+// Tudo fica numa lista para revisar; desfazer ensina que aquele rosto não é a pessoa.
+const AUTO_MARK_OVER = 0.14;   // acima do limite da pessoa
+const AUTO_MARK_GAP = 0.12;    // à frente da segunda pessoa mais parecida
+const AUTO_MARK_REFS = 6;      // rostos de referência mínimos da pessoa
+let autoMarkKey = '';
+async function autoMarkPass() {
+  if (peopleDb.autoMark === false) return 0;
+  const db = await loadTags();
+  const k0 = `${faceVer}|${peopleVer}|${tagVer}`; if (autoMarkKey === k0) return 0;
+  const asg = allAssignments(); const tags = refTags();
+  const rowBy = new Map(); for (const r of allRows()) rowBy.set(r.key, r);
+  let n = 0; let learned = 0;
+  for (const [key, a] of asg) {
+    if (n >= 400) break;
+    const r = rowBy.get(key); if (!r) continue;
+    const t = a.tag; if (!db.tags[t] || !db.tags[t].person) continue;
+    if ((db.items[r.rel] || []).includes(t)) continue;
+    if (peopleDb.answered[`${r.rel}|${t}`] || peopleDb.nameRejected[`${r.rel}|${t}`] || faceExcluded(r.rel)) continue;
+    const p = protosOf(t);
+    if ((peopleDb.refs[t] || []).length < AUTO_MARK_REFS || p.bad.size * 3 > (peopleDb.refs[t] || []).length) continue;
+    if (a.sim < p.thr + AUTO_MARK_OVER || (r.q != null && r.q < 0.45)) continue;
+    let second = -1; for (const t2 of tags) if (t2 !== t) { const v = simTo(r, t2); if (v > second) second = v; }
+    if (a.sim - second < AUTO_MARK_GAP) continue;
+    if (r.ids.some((id) => peopleDb.blocked[`${t}|${id}`])) continue;
+    db.items[r.rel] = [...new Set([...(db.items[r.rel] || []), t])].sort(ptSort);
+    const face = r.ids[0];
+    peopleDb.autoMarked[`${r.rel}|${t}`] = { at: Date.now(), face, sim: +a.sim.toFixed(3) };
+    if (addRefSmart(t, [face], true, 1)) learned++;
+    n++;
+  }
+  if (n) {
+    // lista para revisar: guarda as 3000 mais recentes
+    const ks = Object.keys(peopleDb.autoMarked);
+    if (ks.length > 3000) for (const k of ks.sort((x, y) => peopleDb.autoMarked[x].at - peopleDb.autoMarked[y].at).slice(0, ks.length - 3000)) delete peopleDb.autoMarked[k];
+    await saveTags(); await savePeople();
+    console.log(`[pessoas] ${n} vídeo(s) marcados sozinhos (muita certeza), ${learned} rosto(s) aprendidos`);
+  }
+  autoMarkKey = `${faceVer}|${peopleVer}|${tagVer}`;
+  if (n >= 400) scheduleLearn(); // ainda tem mais: continua daqui a pouco (em partes, sem travar o NAS)
+  return n;
+}
+// desfazer marcações automáticas: tira a pessoa do vídeo e ensina que aquele rosto não é ela
+async function undoAutoMark(list) {
+  const db = await loadTags(); let n = 0;
+  for (const { path: p, tag } of list || []) {
+    const rel = relOf(resolveSafe(p)); const k = `${rel}|${tag}`; const m = peopleDb.autoMarked[k];
+    if (!m) continue;
+    const l = (db.items[rel] || []).filter((x) => x !== tag); if (l.length) db.items[rel] = l; else delete db.items[rel];
+    peopleDb.answered[k] = 'none';
+    const row = rowsOf(rel).find((r) => r.ids.includes(m.face));
+    const ids = row ? row.ids : [m.face];
+    peopleDb.refs[tag] = (peopleDb.refs[tag] || []).filter((id) => !ids.includes(id));
+    for (const id of ids) delete peopleDb.auto[id];
+    addNeg(tag, ids.slice(0, 10));
+    delete peopleDb.autoMarked[k]; n++;
+  }
+  await saveTags(); await savePeople();
+  return n;
 }
 // apoio de cada grupo dentro de uma tag: em quantos OUTROS vídeos com a mesma tag aparece um rosto parecido.
 // Só depende dos vídeos da tag e dos rostos (não das respostas), então fica em cache entre as confirmações.
@@ -2582,18 +2676,7 @@ async function learnFromTags() {
     for (const t of list) if (db.tags[t]) (byTag[t] = byTag[t] || []).push(rel);
   }
   const learned = []; const questions = [];
-  const addRefs = (tag, g, max) => {
-    const cur = new Set(peopleDb.refs[tag] || []);
-    if (cur.size >= LEARN_MAX_REFS) return 0;
-    let n = 0;
-    for (const id of g.ids) {
-      if (n >= max || cur.size >= LEARN_MAX_REFS) break;
-      if (cur.has(id) || peopleDb.ignored[id] || peopleDb.blocked[`${tag}|${id}`]) continue;
-      cur.add(id); peopleDb.auto[id] = tag; n++;
-    }
-    peopleDb.refs[tag] = [...cur];
-    return n;
-  };
+  const addRefs = (tag, g, max) => addRefSmart(tag, g.ids, true, max);
   const persons = Object.keys(byTag).filter((t) => db.tags[t].person);
   // duas passadas: a primeira aprende o que é certo; a segunda usa o aprendido para resolver o resto
   for (let pass = 0; pass < 2; pass++) {
@@ -2690,8 +2773,8 @@ async function answerQuestion({ tag, path: p, faces, none, notPerson, others }) 
   if (!ids.length) throw new HttpError(400, 'Escolha um rosto');
   if (!db.tags[tag].person) { db.tags[tag].person = true; await saveTags(); }
   const best = ids.map((id) => faceById.get(id).face).sort((a, b) => b.score - a.score).slice(0, 3).map((f) => f.id);
-  peopleDb.refs[tag] = [...new Set([...(peopleDb.refs[tag] || []), ...best])];
-  for (const id of best) { delete peopleDb.ignored[id]; delete peopleDb.auto[id]; delete peopleDb.blocked[`${tag}|${id}`]; }
+  for (const id of best) { delete peopleDb.ignored[id]; delete peopleDb.blocked[`${tag}|${id}`]; if ((peopleDb.refs[tag] || []).includes(id)) delete peopleDb.auto[id]; }
+  addRefSmart(tag, best, false, best.length);
   if (rel) peopleDb.answered[`${rel}|${tag}`] = 'faces';
   addNeg(tag, (others || []).filter((id) => !ids.includes(id)).slice(0, 30)); // as outras opções do vídeo não são ela
   await savePeople();
@@ -3086,6 +3169,24 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, { persons: out });
       }
       case '/api/people/apply': await requireAdmin(req); return sendJSON(res, await applySuggestions((await readBody(req)).pairs));
+      case '/api/people/automark': {
+        // GET: vídeos marcados sozinhos (mais recentes primeiro); POST { enabled } | { undo: [{path, tag}] } | { ok: [{path, tag}] }
+        if (req.method === 'GET') {
+          await requireAdminGet(req);
+          const items = Object.entries(peopleDb.autoMarked).map(([k, v]) => { const i = k.lastIndexOf('|'); const rel = k.slice(0, i); return { path: rel, name: path.posix.basename(rel), tag: k.slice(i + 1), face: v.face, sim: v.sim, at: v.at }; })
+            .filter((x) => faceById.has(x.face)).sort((a, b) => b.at - a.at);
+          return sendJSON(res, { enabled: peopleDb.autoMark !== false, total: items.length, items: items.slice(0, 600) });
+        }
+        await requireAdmin(req); const b = await readBody(req);
+        if (b.enabled != null) { peopleDb.autoMark = !!b.enabled; autoMarkKey = ''; await savePeople(); if (b.enabled) setTimeout(() => autoMarkPass().catch(() => {}), 500); return sendJSON(res, { ok: true, enabled: peopleDb.autoMark }); }
+        if (b.undo) { const n = await undoAutoMark(b.undo); return sendJSON(res, { ok: true, undone: n, ...(await listTags()) }); }
+        if (b.ok) {
+          // conferido: sai da lista e o rosto vira referência confirmada
+          for (const { path: p, tag } of b.ok) { const k = `${relOf(resolveSafe(p))}|${tag}`; const m = peopleDb.autoMarked[k]; if (!m) continue; if ((peopleDb.refs[tag] || []).includes(m.face)) delete peopleDb.auto[m.face]; else addRefSmart(tag, [m.face], false, 1); delete peopleDb.autoMarked[k]; }
+          await savePeople(); return sendJSON(res, { ok: true });
+        }
+        throw new HttpError(400, 'Pedido inválido');
+      }
       case '/api/people/questions': {
         await requireAdminGet(req);
         const r = await learnFromTags();

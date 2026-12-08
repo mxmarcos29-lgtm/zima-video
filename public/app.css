@@ -1126,3 +1126,10 @@ i.tp-fav-av { display: block; opacity: .85; }
 .tp-fav-av.tag-ini { font-size: 22px; }
 @media (max-width: 600px) { .tp-off { display: none; } }
 .tp-fav-av.tag-ini svg { width: 30px; height: 30px; fill: #fff; }
+/* marcados sozinhos */
+.pp-auto-h { display: flex; gap: 10px; align-items: flex-start; }
+.pp-auto-h > svg { width: 22px; height: 22px; flex: none; color: var(--accent); margin-top: 2px; }
+.pp-auto .pp-actions { align-items: center; flex-wrap: wrap; }
+.pp-auto .pd-check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px; cursor: pointer; }
+.pp-auto .pd-check input { accent-color: var(--accent); width: 16px; height: 16px; }
+.pp-auto-h > svg { fill: currentColor; }
