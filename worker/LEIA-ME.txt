@@ -33,6 +33,16 @@ USAR - A QUALIDADE DA COMPRESSAO
 
 JANELA DO AJUDANTE
  Abra pelo atalho "Zima Video Ajudante" (ou "abrir_ajudante.bat").
+ Na barra da esquerda:
+  - Painel: o que esta sendo feito agora, numeros da sessao (videos, pessoas, compressao, espaco
+    economizado), quanto da biblioteca do NAS ja foi analisado (com previsao de quando termina) e o uso
+    do processador, da memoria e da placa de video (com grafico dos ultimos minutos).
+  - Historico: tudo o que este PC ja fez, com totais de hoje, da semana e desde o comeco; filtro e busca.
+  - Atividade: o registro em tempo real (verde = deu certo, vermelho = erro).
+  - Configuracoes: quanto do PC usar, horario silencioso, quadros por video, leitura pela placa de video,
+    compressao, conexao com o NAS e opcoes do Windows.
+  - Aparencia: tema escuro/claro, cor de destaque, tamanho da interface e avisos na bandeja.
+ Se a janela nao abrir depois de atualizar, rode "instalar.bat" de novo (instala o componente da aparencia nova).
 
  Quanto do PC o ajudante pode usar:
   - Automatico (recomendado):
@@ -41,6 +51,8 @@ JANELA DO AJUDANTE
       * Pausa sozinho durante jogos, filmes e apresentacoes em tela cheia.
       * Pausa sozinho com o notebook na bateria.
   - Fixo: escolha Pausado, Leve, Medio ou Maximo.
+  - Horario silencioso (opcional): num horario escolhido (ex.: 23:00 as 07:00) usa no maximo o nivel
+    escolhido, mesmo com o PC parado.
 
  Niveis:
   - Leve:   um quadro por vez, trabalha ~25% do tempo, prioridade minima no Windows.

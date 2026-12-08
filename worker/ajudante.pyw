@@ -1,6 +1,7 @@
 """Zima Video — Ajudante (janela).
 
-Analisa os rostos dos vídeos usando o seu PC e deixa você decidir quanto do PC ele pode usar:
+Analisa os rostos dos vídeos e comprime os vídeos pedidos no app usando o seu PC, e deixa você decidir
+quanto do PC ele pode usar:
   • Automático: pouco (ou nada) enquanto você usa o PC, e o máximo quando o PC fica parado;
     pausa sozinho em jogos/filmes em tela cheia e na bateria do notebook.
   • Fixo: um nível escolhido por você (Pausado, Leve, Médio ou Máximo).
@@ -9,6 +10,7 @@ Fica na bandeja do Windows (perto do relógio) quando a janela é fechada.
 Abrir:  ajudante.pyw   (duplo clique, ou pelo atalho criado na instalação)
         ajudante.pyw --bandeja   (abre já escondido na bandeja — usado ao iniciar com o Windows)
 """
+import json
 import os
 import queue
 import socket
@@ -18,6 +20,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
+from collections import deque
 from tkinter import messagebox, ttk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,14 +32,57 @@ if sys.stdout is None or sys.stderr is None:
     _logf = open(os.path.join(HERE, 'ajudante.log'), 'a', encoding='utf-8', buffering=1)
     sys.stdout = sys.stderr = _logf
 
+IS_WIN = os.name == 'nt'
+APP = 'Zima Video — Ajudante'
+APP_ID = 'ZimaVideo.Ajudante'   # o Windows usa para agrupar na barra de tarefas com o ícone certo (e não o do Python)
+SINGLE_PORT = 47913             # só uma cópia aberta por vez (a segunda só traz a primeira para frente)
+CTK_VERSION = '5.2.2'
+
+
+def _ensure_ctk():
+    """A aparência nova usa o CustomTkinter. Quem atualizou só copiando os arquivos ainda não tem: instala sozinho."""
+    try:
+        import customtkinter  # noqa: F401
+        return True
+    except ImportError:
+        pass
+    py = sys.executable
+    if py.lower().endswith('pythonw.exe'):
+        py = py[:-len('pythonw.exe')] + 'python.exe'
+    w = tk.Tk(); w.title(APP); w.geometry('420x110'); w.resizable(False, False)
+    tk.Label(w, text='Instalando a aparência nova do ajudante…\nIsso leva alguns segundos e só acontece uma vez.',
+             font=('Segoe UI', 10), justify='center').pack(expand=True)
+    res = {}
+
+    def run():
+        try:
+            res['rc'] = subprocess.run([py, '-m', 'pip', 'install', '--disable-pip-version-check', f'customtkinter=={CTK_VERSION}'],
+                                       capture_output=True, timeout=600, creationflags=0x08000000 if IS_WIN else 0).returncode
+        except Exception as e:
+            res['rc'] = str(e)
+        w.after(0, w.destroy)
+    threading.Thread(target=run, daemon=True).start()
+    w.mainloop()
+    try:
+        import customtkinter  # noqa: F401
+        return True
+    except ImportError:
+        r = tk.Tk(); r.withdraw()
+        messagebox.showerror(APP, 'Não consegui instalar um componente novo (customtkinter).\n\nAbra o arquivo "instalar.bat" da pasta do ajudante e depois abra o ajudante de novo.')
+        r.destroy()
+        return False
+
+
+if __name__ == '__main__' and not _ensure_ctk():
+    sys.exit(1)
+
+import customtkinter as ctk  # noqa: E402
+
 import zima_worker as zw  # noqa: E402
 import compressor as zc  # noqa: E402
 import sysmon  # noqa: E402
-import json  # noqa: E402
+import icone  # noqa: E402
 
-IS_WIN = os.name == 'nt'
-APP = 'Zima Video — Ajudante'
-SINGLE_PORT = 47913          # só uma cópia aberta por vez (a segunda só traz a primeira para frente)
 LEVEL_NAMES = {k: v['nome'] for k, v in zw.LEVELS.items()}
 NAME_TO_LEVEL = {v: k for k, v in LEVEL_NAMES.items()}
 
@@ -51,7 +97,42 @@ DEFAULTS = {
     'close_to_tray': True,
     'compress': True,          # comprimir os vídeos pedidos no app (nos níveis Médio e Máximo)
     'compress_gpu': True,      # usar a placa de vídeo para comprimir (bem mais rápido)
+    # horário silencioso: no máximo este nível nesse intervalo (ex.: de noite, PC no quarto)
+    'quiet': False, 'quiet_from': 23, 'quiet_to': 7, 'quiet_level': 'leve',
+    'hwdec': True,             # ler os vídeos pela placa de vídeo
+    'parallel': 8,             # vídeos/trechos lidos ao mesmo tempo (no Máximo)
+    # aparência
+    'theme': 'dark', 'accent': 'Roxo', 'scale': 1.0,
+    'notify_compress': True, 'notify_errors': True, 'notify_library': True, 'notify_offline': False,
 }
+
+# ---------------------------------------------------------------- cores (claro, escuro)
+ACCENTS = {
+    'Roxo': ('#7c5cff', '#6846f0'), 'Azul': ('#3b82f6', '#2a6de0'), 'Ciano': ('#06b6d4', '#0596b0'),
+    'Verde': ('#10b981', '#0b9a6c'), 'Laranja': ('#f97316', '#dd620c'), 'Rosa': ('#ec4899', '#d13a85'),
+    'Vermelho': ('#ef4444', '#d33434'),
+}
+BG = ('#f2f3f8', '#0e1016')
+SIDE = ('#ffffff', '#141720')
+CARD = ('#ffffff', '#191c27')
+CARD2 = ('#eceef5', '#232737')
+BORDER = ('#e2e5ee', '#262a3a')
+TEXT = ('#151923', '#e9ebf3')
+MUTED = ('#6b7280', '#8c93a8')
+GREEN, BLUE, RED, AMBER, GRAY, PINK, VIOLET, TEAL = '#22c55e', '#3b82f6', '#ef4444', '#f59e0b', '#8c93a8', '#ec4899', '#8b5cf6', '#14b8a6'
+STATE_STYLE = {
+    'starting': ('Iniciando…', GRAY, 'idle'), 'working': ('Analisando rostos', GREEN, 'working'),
+    'idle': ('Tudo analisado', BLUE, 'idle'), 'offline': ('Sem conexão com o NAS', RED, 'offline'),
+    'error': ('Erro', RED, 'offline'), 'paused': ('Pausado', GRAY, 'paused'), 'stopped': ('Parado', GRAY, 'paused'),
+}
+LEVEL_COLORS = {'pausado': GRAY, 'leve': TEAL, 'medio': AMBER, 'maximo': PINK}
+LEVEL_HELP = {
+    'pausado': 'Não usa o PC agora.',
+    'leve': 'Usa pouco: um quadro por vez, descansando a maior parte do tempo e com prioridade mínima.',
+    'medio': 'Uso moderado: trabalha cerca de 60% do tempo, com prioridade baixa. Comprime vídeos.',
+    'maximo': 'Usa o que puder para terminar mais rápido (ainda com prioridade abaixo dos seus programas). Comprime vídeos.',
+}
+FONT = 'Segoe UI' if IS_WIN else None
 
 
 # ---------------------------------------------------------------- o que o PC está fazendo (Windows)
@@ -109,9 +190,16 @@ def on_battery():
     return False
 
 
-# ---------------------------------------------------------------- iniciar com o Windows
+# ---------------------------------------------------------------- atalhos e ícone no Windows
 def startup_link():
     return os.path.join(os.environ.get('APPDATA', ''), r'Microsoft\Windows\Start Menu\Programs\Startup\Zima Video Ajudante.lnk')
+
+
+def all_links():
+    ap = os.environ.get('APPDATA', '')
+    desk = os.path.join(os.environ.get('USERPROFILE', ''), 'Desktop')
+    return [startup_link(), os.path.join(ap, r'Microsoft\Windows\Start Menu\Programs\Zima Video Ajudante.lnk'),
+            os.path.join(desk, 'Zima Video Ajudante.lnk')]
 
 
 def pythonw():
@@ -129,28 +217,34 @@ def set_startup(on):
         except FileNotFoundError: pass
         return True
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:ZV_LINK); $s.TargetPath=$env:ZV_PY; "
-          "$s.Arguments='\"' + $env:ZV_APP + '\" --bandeja'; $s.WorkingDirectory=$env:ZV_DIR; $s.Description='Zima Video Ajudante'; $s.Save()")
-    env = dict(os.environ, ZV_LINK=link, ZV_PY=pythonw(), ZV_APP=os.path.join(HERE, 'ajudante.pyw'), ZV_DIR=HERE)
+          "$s.Arguments='\"' + $env:ZV_APP + '\" --bandeja'; $s.WorkingDirectory=$env:ZV_DIR; $s.Description='Zima Video Ajudante'; "
+          "if (Test-Path $env:ZV_ICO) { $s.IconLocation=$env:ZV_ICO + ',0' }; $s.Save()")
+    env = dict(os.environ, ZV_LINK=link, ZV_PY=pythonw(), ZV_APP=os.path.join(HERE, 'ajudante.pyw'), ZV_DIR=HERE, ZV_ICO=icone.ICO_PATH)
     subprocess.run(['powershell', '-NoProfile', '-Command', ps], env=env, creationflags=zw.NOWINDOW, timeout=30)
     return os.path.exists(link)
 
 
-# ---------------------------------------------------------------- ícone (desenhado, sem arquivo)
-def make_icon(size=64, state='working'):
+def fix_link_icons():
+    """Atalhos criados por versões antigas ficavam com o ícone do Python: troca pelo do ajudante (uma vez)."""
+    links = [p for p in all_links() if os.path.exists(p)]
+    if not IS_WIN or not links:
+        return
+    ps = ("foreach($p in ($env:ZV_LINKS -split '\\|')){ $s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); "
+          "$s.IconLocation=$env:ZV_ICO + ',0'; $s.Save() }")
     try:
-        from PIL import Image, ImageDraw
+        subprocess.run(['powershell', '-NoProfile', '-Command', ps], env=dict(os.environ, ZV_LINKS='|'.join(links), ZV_ICO=icone.ICO_PATH),
+                       creationflags=zw.NOWINDOW, timeout=60)
     except Exception:
-        return None
-    s = size
-    img = Image.new('RGBA', (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    color = {'working': (124, 92, 255), 'paused': (120, 120, 130), 'offline': (229, 72, 77)}.get(state, (124, 92, 255))
-    d.rounded_rectangle([2, 2, s - 3, s - 3], radius=s // 5, fill=color)
-    d.polygon([(s * 0.38, s * 0.28), (s * 0.38, s * 0.72), (s * 0.74, s * 0.5)], fill=(255, 255, 255))
-    if state == 'paused':
-        d.rectangle([s * 0.62, s * 0.62, s * 0.7, s * 0.9], fill=(255, 255, 255))
-        d.rectangle([s * 0.78, s * 0.62, s * 0.86, s * 0.9], fill=(255, 255, 255))
-    return img
+        pass
+
+
+def set_app_id():
+    if IS_WIN:
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        except Exception:
+            pass
 
 
 def fmt_dur(sec):
@@ -159,219 +253,587 @@ def fmt_dur(sec):
         return f'{sec} s'
     if sec < 3600:
         return f'{sec // 60} min' + (f' {sec % 60:02d} s' if sec < 600 else '')
-    return f'{sec // 3600} h {sec % 3600 // 60:02d} min'
+    if sec < 86400 * 2:
+        return f'{sec // 3600} h {sec % 3600 // 60:02d} min'
+    return f'{sec // 86400} dias {sec % 86400 // 3600} h'
+
+
+def fmt_n(n):
+    return f'{int(n or 0):,}'.replace(',', '.')
 
 
 # ---------------------------------------------------------------- janela
+class Seg(ctk.CTkSegmentedButton):
+    """Botões de opção com mais espaço em volta do texto (o valor continua sem os espaços)."""
+    PAD = '   '
+
+    def __init__(self, parent, values, command=None, **kw):
+        self._zv_cmd = command
+        super().__init__(parent, values=[self.PAD + v + self.PAD for v in values], command=self._zv_cb, **kw)
+
+    def _zv_cb(self, v):
+        if self._zv_cmd:
+            self._zv_cmd(v.strip())
+
+    def get(self):
+        return (super().get() or '').strip()
+
+    def set(self, value, *a, **k):
+        return super().set(self.PAD + value + self.PAD, *a, **k)
+
+
 class App:
+    HIST_FILE = os.path.join(HERE, 'historico.json')
+
     def __init__(self, root, start_hidden=False):
         self.root = root
         self.q = queue.Queue()
         self.cfg = zw.load_config()
         for k, v in DEFAULTS.items():
             self.cfg.setdefault(k, v)
+        if self.cfg['accent'] not in ACCENTS:
+            self.cfg['accent'] = 'Roxo'
         self.manual_pause = False
         self.state = {'state': 'starting'}
         self.server_progress = None
         self.tray = None
         self.helper = None
+        self.comp = None
         self.last_level = None
+        self.why = ''
         self.icon_state = None
-        self._loading = True   # enquanto monta a janela, mudanças nos campos não são gravadas
+        self.speed = None
+        self.device = ''
+        self.started = time.time()
+        self.people_found = 0
+        self.done_times = deque(maxlen=400)     # quando cada vídeo terminou (ritmo e previsão)
+        self.log_lines = deque(maxlen=400)
+        self.res_hist = {'cpu': deque([0] * 90, maxlen=90), 'gpu': deque([0] * 90, maxlen=90), 'mem': deque([0] * 90, maxlen=90)}
+        self.last_res = {}
+        self.page = 'painel'
+        self.hist_filter = 'Tudo'
+        self._loading = True
+        self._notified = {}
 
+        ctk.set_appearance_mode({'dark': 'dark', 'light': 'light'}.get(self.cfg['theme'], 'system'))
+        ctk.set_widget_scaling(float(self.cfg.get('scale') or 1.0))
         root.title(APP)
-        root.minsize(500, 640)
-        root.geometry('560x900')
-        root.resizable(True, True)
+        root.minsize(900, 640)
+        root.geometry('1120x780')
         root.protocol('WM_DELETE_WINDOW', self.on_close)
-        img = make_icon(64)
-        if img is not None:
-            try:
-                from PIL import ImageTk
-                self._icon = ImageTk.PhotoImage(img); root.iconphoto(True, self._icon)
-            except Exception:
-                pass
+        self.set_window_icon(root)
+        self.load_history(draw=False)
         self.build()
         self.load_form()
-        self.load_history()
-        self.root.after(800, self.tick_resources)
+        self.draw_history()
         self._loading = False
+        self.root.after(600, self.tick_resources)
+        self.root.after(1000, self.tick_clock)
         self.start_tray()
         if start_hidden and self.tray:
             root.withdraw()
         self.root.after(200, self.poll)
         self.root.after(500, self.policy_tick)
+        if IS_WIN and not self.cfg.get('icon_fixed'):
+            self.cfg['icon_fixed'] = 1; self.save()
+            threading.Thread(target=fix_link_icons, daemon=True).start()
         if not self.cfg.get('server') or not self.cfg.get('token'):
             if start_hidden:
                 root.deiconify()
-            self.root.after(300, lambda: self.connection_dialog(first=True))
+            self.root.after(400, lambda: self.connection_dialog(first=True))
         else:
             self.start_helper()
 
-    # ---------------- layout
-    def build(self):
-        r = self.root
-        st = ttk.Style()
+    # ================================================================ utilidades de aparência
+    def set_window_icon(self, w):
         try:
-            if IS_WIN: st.theme_use('vista')
+            if IS_WIN:
+                w.iconbitmap(default=icone.ensure_ico()) if w is self.root else w.iconbitmap(icone.ICO_PATH)
+            from PIL import ImageTk
+            if not hasattr(self, '_icon_photo'):
+                self._icon_photo = ImageTk.PhotoImage(icone.make_icon(64))
+            w.iconphoto(w is self.root, self._icon_photo)
         except Exception:
             pass
-        st.configure('Big.TLabel', font=('Segoe UI', 13, 'bold'))
-        st.configure('Muted.TLabel', foreground='#666')
-        st.configure('Sec.TLabel', font=('Segoe UI', 10, 'bold'))
-        st.configure('Small.TLabel', foreground='#666', font=('Segoe UI', 8))
-        main = ttk.Frame(r, padding=(14, 10, 14, 10)); main.pack(fill='both', expand=True)
 
-        # situação geral
-        top = ttk.Frame(main); top.pack(fill='x')
-        self.dot = tk.Canvas(top, width=14, height=14, highlightthickness=0); self.dot.pack(side='left', padx=(0, 8))
-        self.dot_id = self.dot.create_oval(2, 2, 12, 12, fill='#999', outline='')
-        self.lbl_state = ttk.Label(top, text='Iniciando…', style='Big.TLabel'); self.lbl_state.pack(side='left')
+    @property
+    def ac(self):
+        return ACCENTS[self.cfg['accent']]
 
-        # rostos
-        fr = ttk.LabelFrame(main, text=' Rostos ', padding=(10, 4, 10, 8)); fr.pack(fill='x', pady=(8, 0))
-        self.lbl_file = ttk.Label(fr, text='', style='Muted.TLabel'); self.lbl_file.pack(fill='x')
-        self.pb = ttk.Progressbar(fr, mode='determinate', maximum=100); self.pb.pack(fill='x', pady=(2, 2))
-        self.lbl_stats = ttk.Label(fr, text='', style='Muted.TLabel', justify='left', wraplength=500); self.lbl_stats.pack(fill='x')
+    def dark(self):
+        return ctk.get_appearance_mode() == 'Dark'
 
-        # compressão
-        fc = ttk.LabelFrame(main, text=' Compressão ', padding=(10, 4, 10, 8)); fc.pack(fill='x', pady=(8, 0))
-        self.lbl_cfile = ttk.Label(fc, text='', style='Muted.TLabel', wraplength=500); self.lbl_cfile.pack(fill='x')
-        self.pbc = ttk.Progressbar(fc, mode='determinate', maximum=100); self.pbc.pack(fill='x', pady=(2, 2))
-        self.lbl_cstats = ttk.Label(fc, text='', style='Muted.TLabel', justify='left', wraplength=500); self.lbl_cstats.pack(fill='x')
+    def col(self, pair):
+        return pair[1] if self.dark() else pair[0]
+
+    def font(self, size=13, weight='normal'):
+        return ctk.CTkFont(family=FONT, size=size, weight=weight) if FONT else ctk.CTkFont(size=size, weight=weight)
+
+    def img(self, name, color=None, size=20):
+        key = (name, color, size)
+        cache = self.__dict__.setdefault('_imgs', {})
+        if key not in cache:
+            if color:
+                rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+                im = icone.glyph(name, rgb, size * 2); cache[key] = ctk.CTkImage(im, im, size=(size, size))
+            else:  # cor do texto secundário, uma para cada tema
+                lt, dk = (tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) for c in MUTED)
+                cache[key] = ctk.CTkImage(icone.glyph(name, lt, size * 2), icone.glyph(name, dk, size * 2), size=(size, size))
+        return cache[key]
+
+    def card(self, parent, **kw):
+        return ctk.CTkFrame(parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=BORDER, **kw)
+
+    def label(self, parent, text='', size=13, weight='normal', color=TEXT, **kw):
+        return ctk.CTkLabel(parent, text=text, font=self.font(size, weight), text_color=color, anchor='w', justify='left', **kw)
+
+    def bar(self, parent, color=None, height=10):
+        b = ctk.CTkProgressBar(parent, height=height, corner_radius=height // 2, fg_color=CARD2, progress_color=color or self.ac)
+        b.set(0)
+        return b
+
+    def seg(self, parent, values, command, **kw):
+        return Seg(parent, values=values, command=command, font=self.font(12, 'bold'), height=32,
+                   selected_color=self.ac, selected_hover_color=self.ac[1], fg_color=CARD2,
+                   unselected_color=CARD2, unselected_hover_color=BORDER, text_color=TEXT, **kw)
+
+    def switch(self, parent, text, var, command=None):
+        return ctk.CTkSwitch(parent, text=text, variable=var, command=command or self.on_form, font=self.font(13), text_color=TEXT,
+                             progress_color=self.ac, button_color=('#4b5263', '#ffffff'), button_hover_color=('#363b48', '#e6e8f0'),
+                             fg_color=('#d5d9e3', '#3a3f52'), switch_width=42, switch_height=22)
+
+    def option(self, parent, values, command, width=110):
+        return ctk.CTkOptionMenu(parent, values=values, command=lambda v: command(), width=width, height=32, font=self.font(12),
+                                 fg_color=CARD2, button_color=CARD2, button_hover_color=BORDER, text_color=TEXT,
+                                 dropdown_font=self.font(12), corner_radius=8)
+
+    def button(self, parent, text, command, primary=False, icon=None, **kw):
+        if primary:
+            return ctk.CTkButton(parent, text=text, command=command, font=self.font(13, 'bold'), height=36, corner_radius=10,
+                                 fg_color=self.ac, hover_color=self.ac[1], text_color='#ffffff', image=self.img(icon, '#ffffff', 16) if icon else None, **kw)
+        return ctk.CTkButton(parent, text=text, command=command, font=self.font(13), height=36, corner_radius=10,
+                             fg_color=CARD2, hover_color=BORDER, text_color=TEXT, image=self.img(icon, None, 16) if icon else None, **kw)
+
+    def section(self, parent, title, icon, color):
+        c = self.card(parent); c.pack(fill='x', pady=(0, 14))
+        h = ctk.CTkFrame(c, fg_color='transparent'); h.pack(fill='x', padx=18, pady=(16, 6))
+        self.badge(h, icon, color, 30).pack(side='left', padx=(0, 10))
+        self.label(h, title, 15, 'bold').pack(side='left')
+        body = ctk.CTkFrame(c, fg_color='transparent'); body.pack(fill='x', padx=18, pady=(2, 16))
+        return body
+
+    def _pil(self, key, make, size):
+        cache = self.__dict__.setdefault('_imgs', {})
+        if key not in cache:
+            im = make(); cache[key] = ctk.CTkImage(im, im, size=(size, size))
+        return cache[key]
+
+    def badge(self, parent, icon, color, size=40):
+        """Círculo colorido com um ícone branco."""
+        rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent',
+                            image=self._pil(('badge', icon, color, size), lambda: icone.badge(icon, rgb, size * 2), size))
+
+    def dot_img(self, color, size=12):
+        rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+        return self._pil(('dot', color, size), lambda: icone.dot(rgb, size * 2), size)
+
+    # ================================================================ montagem
+    def build(self):
+        self.shell = ctk.CTkFrame(self.root, fg_color=BG, corner_radius=0)
+        self.shell.pack(fill='both', expand=True)
+        self.shell.grid_columnconfigure(1, weight=1); self.shell.grid_rowconfigure(0, weight=1)
+        self.build_sidebar()
+        self.content = ctk.CTkFrame(self.shell, fg_color='transparent', corner_radius=0)
+        self.content.grid(row=0, column=1, sticky='nsew')
+        self.pages = {}
+        for name, maker in (('painel', self.page_dashboard), ('historico', self.page_history), ('atividade', self.page_activity),
+                            ('config', self.page_settings), ('aparencia', self.page_appearance)):
+            self.pages[name] = maker()
+        self.show_page(self.page)
+
+    def build_sidebar(self):
+        sb = ctk.CTkFrame(self.shell, fg_color=SIDE, corner_radius=0, width=230, border_width=0)
+        sb.grid(row=0, column=0, sticky='nsw'); sb.grid_propagate(False); sb.pack_propagate(False)
+        logo = ctk.CTkFrame(sb, fg_color='transparent'); logo.pack(fill='x', padx=18, pady=(20, 18))
+        im = icone.make_icon(96)
+        ctk.CTkLabel(logo, text='', image=ctk.CTkImage(im, im, size=(42, 42))).pack(side='left')
+        t = ctk.CTkFrame(logo, fg_color='transparent'); t.pack(side='left', padx=(10, 0))
+        self.label(t, 'Zima Video', 17, 'bold').pack(anchor='w')
+        self.label(t, 'Ajudante do PC', 12, color=MUTED).pack(anchor='w')
+        self.nav = {}
+        for key, text, icon in (('painel', 'Painel', 'home'), ('historico', 'Histórico', 'history'), ('atividade', 'Atividade', 'log'),
+                                ('config', 'Configurações', 'settings'), ('aparencia', 'Aparência', 'palette')):
+            b = ctk.CTkButton(sb, text='  ' + text, anchor='w', height=42, corner_radius=10, font=self.font(14),
+                              fg_color='transparent', hover_color=CARD2, text_color=TEXT, image=self.img(icon, None, 20),
+                              command=lambda k=key: self.show_page(k))
+            b.pack(fill='x', padx=12, pady=2)
+            self.nav[key] = b
+        # situação + botões, embaixo
+        bottom = ctk.CTkFrame(sb, fg_color='transparent'); bottom.pack(side='bottom', fill='x', padx=12, pady=16)
+        st = ctk.CTkFrame(bottom, fg_color=CARD2, corner_radius=12); st.pack(fill='x', pady=(0, 10))
+        row = ctk.CTkFrame(st, fg_color='transparent'); row.pack(fill='x', padx=12, pady=(10, 0))
+        self.side_dot = ctk.CTkLabel(row, text='', width=12, height=12, image=self.dot_img(GRAY)); self.side_dot.pack(side='left', padx=(0, 8))
+        self.side_state = self.label(row, 'Iniciando…', 13, 'bold'); self.side_state.pack(side='left', fill='x')
+        self.side_level = self.label(st, '', 12, color=MUTED, wraplength=180); self.side_level.pack(fill='x', padx=12, pady=(2, 0))
+        self.side_up = self.label(st, '', 11, color=MUTED); self.side_up.pack(fill='x', padx=12, pady=(0, 10))
+        self.btn_pause = ctk.CTkButton(bottom, text='Pausar', command=self.toggle_pause, height=40, corner_radius=10, font=self.font(14, 'bold'),
+                                       fg_color=self.ac, hover_color=self.ac[1], text_color='#ffffff', image=self.img('pause', '#ffffff', 16))
+        self.btn_pause.pack(fill='x', pady=(0, 6))
+        self.button(bottom, 'Abrir o Zima Video', self.open_web, icon='open').pack(fill='x')
+
+    def show_page(self, key):
+        self.page = key
+        for k, p in self.pages.items():
+            p.pack_forget()
+        self.pages[key].pack(fill='both', expand=True)
+        for k, b in self.nav.items():
+            on = k == key
+            b.configure(fg_color=CARD2 if on else 'transparent', text_color=self.ac if on else TEXT, font=self.font(14, 'bold' if on else 'normal'),
+                        image=self.img(b._zv_icon if hasattr(b, '_zv_icon') else {'painel': 'home', 'historico': 'history', 'atividade': 'log',
+                                                                                 'config': 'settings', 'aparencia': 'palette'}[k], self.ac[0] if on else None, 20))
+
+    def page_frame(self, title, subtitle=''):
+        page = ctk.CTkScrollableFrame(self.content, fg_color='transparent', corner_radius=0,
+                                      scrollbar_button_color=CARD2, scrollbar_button_hover_color=BORDER)
+        inner = ctk.CTkFrame(page, fg_color='transparent'); inner.pack(fill='both', expand=True, padx=26, pady=(22, 10))
+        head = ctk.CTkFrame(inner, fg_color='transparent'); head.pack(fill='x', pady=(0, 16))
+        self.label(head, title, 26, 'bold').pack(anchor='w')
+        sub = self.label(head, subtitle, 13, color=MUTED); sub.pack(anchor='w')
+        page._zv_sub = sub; page._zv_head = head
+        return page, inner
+
+    # ---------------------------------------------------------------- Painel
+    def page_dashboard(self):
+        page, p = self.page_frame('Painel', '')
+        self.dash_sub = page._zv_sub
+        self.level_chip = ctk.CTkLabel(page._zv_head, text='', font=self.font(12, 'bold'), text_color='#ffffff', corner_radius=12, height=26, fg_color=GRAY)
+        self.level_chip.place(relx=1.0, y=6, anchor='ne')
+
+        # números da sessão
+        grid = ctk.CTkFrame(p, fg_color='transparent'); grid.pack(fill='x', pady=(0, 14))
+        self.stats = {}
+        for i, (k, icon, color, title) in enumerate((('videos', 'film', VIOLET, 'Vídeos analisados'), ('people', 'people', BLUE, 'Pessoas encontradas'),
+                                                     ('comp', 'compress', PINK, 'Vídeos comprimidos'), ('saved', 'disk', GREEN, 'Espaço economizado'))):
+            grid.grid_columnconfigure(i, weight=1, uniform='s')
+            c = self.card(grid); c.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 7, 0 if i == 3 else 7))
+            top = ctk.CTkFrame(c, fg_color='transparent'); top.pack(fill='x', padx=16, pady=(16, 0))
+            self.badge(top, icon, color, 40).pack(side='left')
+            v = self.label(top, '0', 26, 'bold'); v.pack(side='left', padx=(12, 0))
+            self.label(c, title, 13, 'bold').pack(fill='x', padx=16, pady=(10, 0))
+            s = self.label(c, 'nesta sessão', 11, color=MUTED, wraplength=190); s.pack(fill='x', padx=16, pady=(0, 14))
+            self.stats[k] = (v, s)
+
+        # biblioteca
+        lib = self.card(p); lib.pack(fill='x', pady=(0, 14))
+        h = ctk.CTkFrame(lib, fg_color='transparent'); h.pack(fill='x', padx=18, pady=(16, 8))
+        self.badge(h, 'server', TEAL, 30).pack(side='left', padx=(0, 10))
+        self.label(h, 'Biblioteca no NAS', 15, 'bold').pack(side='left')
+        self.lib_pct = self.label(h, '', 15, 'bold', color=TEAL); self.lib_pct.pack(side='right')
+        self.lib_bar = self.bar(lib, TEAL, 14); self.lib_bar.pack(fill='x', padx=18)
+        self.lib_txt = self.label(lib, 'Esperando o NAS…', 12, color=MUTED); self.lib_txt.pack(fill='x', padx=18, pady=(8, 16))
+
+        # rostos e compressão lado a lado
+        two = ctk.CTkFrame(p, fg_color='transparent'); two.pack(fill='x', pady=(0, 14))
+        two.grid_columnconfigure((0, 1), weight=1, uniform='t')
+        fc = self.card(two); fc.grid(row=0, column=0, sticky='nsew', padx=(0, 7))
+        cc = self.card(two); cc.grid(row=0, column=1, sticky='nsew', padx=(7, 0))
+        for frame, icon, color, title, key in ((fc, 'face', VIOLET, 'Reconhecimento de rostos', 'f'), (cc, 'compress', PINK, 'Compressão', 'c')):
+            h = ctk.CTkFrame(frame, fg_color='transparent'); h.pack(fill='x', padx=18, pady=(16, 8))
+            self.badge(h, icon, color, 30).pack(side='left', padx=(0, 10))
+            self.label(h, title, 15, 'bold').pack(side='left')
+            st = ctk.CTkLabel(h, text='', font=self.font(11, 'bold'), corner_radius=10, height=22, text_color='#ffffff', fg_color=GRAY)
+            st.pack(side='right')
+            name = self.label(frame, '', 13, 'bold', wraplength=360); name.pack(fill='x', padx=18)
+            b = self.bar(frame, color, 10); b.pack(fill='x', padx=18, pady=(8, 6))
+            info = self.label(frame, '', 12, color=MUTED, wraplength=360); info.pack(fill='x', padx=18, pady=(0, 16))
+            setattr(self, f'{key}_state', st); setattr(self, f'{key}_name', name); setattr(self, f'{key}_bar', b); setattr(self, f'{key}_info', info)
 
         # uso do sistema
-        fs = ttk.LabelFrame(main, text=' Uso do sistema ', padding=(10, 4, 10, 8)); fs.pack(fill='x', pady=(8, 0))
+        sysc = self.card(p); sysc.pack(fill='x', pady=(0, 14))
+        h = ctk.CTkFrame(sysc, fg_color='transparent'); h.pack(fill='x', padx=18, pady=(16, 10))
+        self.badge(h, 'cpu', BLUE, 30).pack(side='left', padx=(0, 10))
+        self.label(h, 'Uso do PC', 15, 'bold').pack(side='left')
+        self.lbl_gpu_eng = self.label(h, '', 11, color=MUTED); self.lbl_gpu_eng.pack(side='right')
+        g = ctk.CTkFrame(sysc, fg_color='transparent'); g.pack(fill='x', padx=18)
+        g.grid_columnconfigure((0, 1), weight=1, uniform='m')
         self.res = {}
-        for i, (k, label) in enumerate((('cpu', 'Processador'), ('mem', 'Memória'), ('gpu', 'Placa de vídeo'), ('vram', 'Memória da placa'))):
-            ttk.Label(fs, text=label).grid(row=i, column=0, sticky='w', pady=1)
-            bar = ttk.Progressbar(fs, mode='determinate', maximum=100, length=150); bar.grid(row=i, column=1, sticky='we', padx=8)
-            txt = ttk.Label(fs, text='—', style='Muted.TLabel'); txt.grid(row=i, column=2, sticky='w')
-            self.res[k] = (bar, txt)
-        fs.columnconfigure(1, weight=1)
-        self.lbl_gpu_eng = ttk.Label(fs, text='', style='Small.TLabel'); self.lbl_gpu_eng.grid(row=4, column=0, columnspan=3, sticky='w', pady=(2, 0))
+        for i, (k, label, icon, color) in enumerate((('cpu', 'Processador', 'cpu', BLUE), ('mem', 'Memória', 'disk', GREEN),
+                                                      ('gpu', 'Placa de vídeo', 'gpu', VIOLET), ('vram', 'Memória da placa', 'gpu', AMBER))):
+            cell = ctk.CTkFrame(g, fg_color=CARD2, corner_radius=12)
+            cell.grid(row=i // 2, column=i % 2, sticky='nsew', padx=(0 if i % 2 == 0 else 6, 6 if i % 2 == 0 else 0), pady=(0, 10))
+            top = ctk.CTkFrame(cell, fg_color='transparent'); top.pack(fill='x', padx=12, pady=(10, 4))
+            ctk.CTkLabel(top, text='', image=self.img(icon, color, 18)).pack(side='left', padx=(0, 8))
+            self.label(top, label, 12, 'bold').pack(side='left')
+            val = self.label(top, '—', 12, 'bold', color=color); val.pack(side='right')
+            b = self.bar(cell, color, 8); b.pack(fill='x', padx=12)
+            sub = self.label(cell, '', 11, color=MUTED); sub.pack(fill='x', padx=12, pady=(2, 10))
+            self.res[k] = (b, val, sub)
+        leg = ctk.CTkFrame(sysc, fg_color='transparent'); leg.pack(fill='x', padx=18, pady=(4, 0))
+        self.label(leg, 'Últimos 3 minutos', 12, 'bold').pack(side='left')
+        for name, color in (('Processador', BLUE), ('Placa de vídeo', VIOLET), ('Memória', GREEN)):
+            self.label(leg, f'●  {name}', 11, color=color).pack(side='right', padx=(10, 0))
+        self.spark = tk.Canvas(sysc, height=110, highlightthickness=0, bd=0, bg=self.col(CARD))
+        self.spark.pack(fill='x', padx=18, pady=(6, 16))
+        self.spark.bind('<Configure>', lambda e: self.draw_spark())
+        return page
 
-        # abas: configurações, atividade, histórico
-        nb = ttk.Notebook(main); nb.pack(fill='both', expand=True, pady=(10, 0))
-        self.nb = nb
-        tab_cfg = ttk.Frame(nb, padding=8); tab_log = ttk.Frame(nb, padding=6); tab_hist = ttk.Frame(nb, padding=6)
-        nb.add(tab_cfg, text='Uso do PC'); nb.add(tab_log, text='Atividade'); nb.add(tab_hist, text='Histórico')
-        main = tab_cfg  # as configurações abaixo vão para a primeira aba
-        # uso do PC
-        box = ttk.LabelFrame(main, text=' Quanto do PC o ajudante pode usar ', padding=10); box.pack(fill='x')
-        self.mode = tk.StringVar()
-        mrow = ttk.Frame(box); mrow.pack(fill='x')
-        ttk.Radiobutton(mrow, text='Automático (recomendado)', value='auto', variable=self.mode, command=self.on_form).pack(side='left')
-        ttk.Radiobutton(mrow, text='Fixo', value='fixo', variable=self.mode, command=self.on_form).pack(side='left', padx=(16, 0))
-
-        self.fr_auto = ttk.Frame(box); self.fr_auto.pack(fill='x', pady=(8, 0))
-        g = self.fr_auto
-        ttk.Label(g, text='Enquanto você usa o PC:').grid(row=0, column=0, sticky='w', pady=3)
-        self.busy = ttk.Combobox(g, state='readonly', width=12, values=[LEVEL_NAMES[k] for k in ('pausado', 'leve', 'medio')])
-        self.busy.grid(row=0, column=1, sticky='w', padx=6); self.busy.bind('<<ComboboxSelected>>', lambda e: self.on_form())
-        ttk.Label(g, text='Quando o PC fica parado por').grid(row=1, column=0, sticky='w', pady=3)
-        rowf = ttk.Frame(g); rowf.grid(row=1, column=1, sticky='w', padx=6)
-        self.idle_min = tk.Spinbox(rowf, from_=1, to=120, width=4, command=self.on_form); self.idle_min.pack(side='left')
-        self.idle_min.bind('<KeyRelease>', lambda e: self.on_form())
-        ttk.Label(rowf, text='min:').pack(side='left', padx=(4, 6))
-        self.idle = ttk.Combobox(rowf, state='readonly', width=10, values=[LEVEL_NAMES[k] for k in ('medio', 'maximo')])
-        self.idle.pack(side='left'); self.idle.bind('<<ComboboxSelected>>', lambda e: self.on_form())
-        self.v_full = tk.BooleanVar(); self.v_batt = tk.BooleanVar()
-        ttk.Checkbutton(g, text='Pausar em jogos, filmes e apresentações em tela cheia', variable=self.v_full, command=self.on_form).grid(row=2, column=0, columnspan=2, sticky='w', pady=(6, 0))
-        ttk.Checkbutton(g, text='Pausar quando o notebook estiver na bateria', variable=self.v_batt, command=self.on_form).grid(row=3, column=0, columnspan=2, sticky='w')
-
-        self.fr_fixed = ttk.Frame(box)
-        self.v_fixed = tk.IntVar()
-        sc = ttk.Frame(self.fr_fixed); sc.pack(fill='x', pady=(8, 0))
-        self.scale = ttk.Scale(sc, from_=0, to=3, orient='horizontal', command=self.on_scale); self.scale.pack(fill='x')
-        lab = ttk.Frame(self.fr_fixed, height=20); lab.pack(fill='x', padx=6)
-        for i, k in enumerate(zw.LEVEL_ORDER):  # cada nome embaixo da sua posição no controle
-            ttk.Label(lab, text=LEVEL_NAMES[k], style='Muted.TLabel').place(relx=i / 3, y=0, anchor=('nw' if i == 0 else 'ne' if i == 3 else 'n'))
-
-        self.lbl_now = ttk.Label(box, text='', font=('Segoe UI', 10, 'bold')); self.lbl_now.pack(fill='x', pady=(10, 0))
-        self.lbl_help = ttk.Label(box, text='', style='Muted.TLabel', wraplength=420, justify='left'); self.lbl_help.pack(fill='x')
-
-        # botões
-        btns = ttk.Frame(main); btns.pack(fill='x', pady=(12, 0))
-        self.btn_pause = ttk.Button(btns, text='Pausar', command=self.toggle_pause); self.btn_pause.pack(side='left')
-        ttk.Button(btns, text='Conexão…', command=self.connection_dialog).pack(side='left', padx=6)
-        ttk.Button(btns, text='Abrir o Zima Video', command=self.open_web).pack(side='left')
-
-        opts = ttk.Frame(main); opts.pack(fill='x', pady=(10, 0))
-        self.v_startup = tk.BooleanVar(value=IS_WIN and os.path.exists(startup_link()))
-        cb = ttk.Checkbutton(opts, text='Abrir junto com o Windows (escondido na bandeja)', variable=self.v_startup, command=self.on_startup)
-        cb.pack(anchor='w')
-        if not IS_WIN: cb.state(['disabled'])
-        self.v_tray = tk.BooleanVar()
-        ttk.Checkbutton(opts, text='Ao fechar, continuar trabalhando na bandeja (perto do relógio)', variable=self.v_tray, command=self.on_form).pack(anchor='w')
-        self.v_comp = tk.BooleanVar(); self.v_compgpu = tk.BooleanVar()
-        ttk.Checkbutton(opts, text='Comprimir os vídeos pedidos no app (nos níveis Médio e Máximo)', variable=self.v_comp, command=self.on_form).pack(anchor='w')
-        ttk.Checkbutton(opts, text='Comprimir usando a placa de vídeo (bem mais rápido)', variable=self.v_compgpu, command=self.on_form).pack(anchor='w', padx=(20, 0))
-
-        # atividade (registro)
-        self.log = tk.Text(tab_log, height=8, width=50, wrap='none', font=('Consolas', 9), relief='flat', background='#f6f6f8')
-        self.log.pack(fill='both', expand=True); self.log.configure(state='disabled')
-
-        # histórico (fica salvo entre uma abertura e outra)
-        hh = ttk.Frame(tab_hist); hh.pack(fill='x')
-        ttk.Button(hh, text='Limpar', command=self.clear_history).pack(side='right')
-        self.lbl_hist = ttk.Label(hh, text='', style='Muted.TLabel', justify='left', wraplength=400); self.lbl_hist.pack(side='left', fill='x', expand=True)
+    # ---------------------------------------------------------------- Histórico
+    def page_history(self):
+        page, p = self.page_frame('Histórico', 'Tudo o que este PC já fez (fica salvo entre uma abertura e outra).')
+        row = ctk.CTkFrame(p, fg_color='transparent'); row.pack(fill='x', pady=(0, 14))
+        self.hsum = {}
+        for i, (k, title, color) in enumerate((('hoje', 'Hoje', VIOLET), ('semana', 'Últimos 7 dias', BLUE), ('tudo', 'Desde o começo', GREEN))):
+            row.grid_columnconfigure(i, weight=1, uniform='h')
+            c = self.card(row); c.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 7, 0 if i == 2 else 7))
+            self.label(c, title, 12, 'bold', color=color).pack(fill='x', padx=16, pady=(14, 2))
+            v = self.label(c, '', 20, 'bold'); v.pack(fill='x', padx=16)
+            s = self.label(c, '', 12, color=MUTED, wraplength=240); s.pack(fill='x', padx=16, pady=(0, 14))
+            self.hsum[k] = (v, s)
+        tools = ctk.CTkFrame(p, fg_color='transparent'); tools.pack(fill='x', pady=(0, 10))
+        self.hseg = self.seg(tools, ['Tudo', 'Rostos', 'Compressão', 'Erros'], self.on_hist_filter); self.hseg.pack(side='left')
+        self.hseg.set(self.hist_filter)
+        self.button(tools, 'Limpar', self.clear_history, width=90).pack(side='right')
+        self.hsearch = ctk.CTkEntry(tools, placeholder_text='Buscar vídeo…', width=220, height=32, corner_radius=8, fg_color=CARD2,
+                                    border_color=BORDER, text_color=TEXT, font=self.font(12))
+        self.hsearch.pack(side='right', padx=8)
+        self.hsearch.bind('<KeyRelease>', lambda e: self.draw_history())
+        box = self.card(p); box.pack(fill='both', expand=True)
+        st = ttk.Style()
+        try: st.theme_use('clam')
+        except Exception: pass
+        rh = int(30 * float(self.cfg.get('scale') or 1) * self._dpi())
+        st.configure('Zv.Treeview', background=self.col(CARD), fieldbackground=self.col(CARD), foreground=self.col(TEXT), borderwidth=0,
+                     rowheight=rh, font=(FONT or 'TkDefaultFont', 10))
+        st.configure('Zv.Treeview.Heading', background=self.col(CARD2), foreground=self.col(MUTED), borderwidth=0, relief='flat',
+                     font=(FONT or 'TkDefaultFont', 10, 'bold'), padding=(8, 6))
+        st.map('Zv.Treeview', background=[('selected', self.ac[0])], foreground=[('selected', '#ffffff')])
+        st.map('Zv.Treeview.Heading', background=[('active', self.col(BORDER))])
+        st.layout('Zv.Treeview', [('Treeview.treearea', {'sticky': 'nswe'})])
         cols = ('quando', 'tipo', 'video', 'resultado', 'tempo')
-        tv = ttk.Treeview(tab_hist, columns=cols, show='headings', height=8)
-        for c, label, w, anchor in (('quando', 'Quando', 74, 'w'), ('tipo', 'Tipo', 80, 'w'), ('video', 'Vídeo', 130, 'w'),
-                                    ('resultado', 'Resultado', 150, 'w'), ('tempo', 'Tempo', 58, 'e')):
-            tv.heading(c, text=label); tv.column(c, width=w, minwidth=40, anchor=anchor, stretch=(c in ('video', 'resultado')))
-        sb = ttk.Scrollbar(tab_hist, orient='vertical', command=tv.yview); tv.configure(yscrollcommand=sb.set)
-        tv.pack(side='left', fill='both', expand=True, pady=(6, 0)); sb.pack(side='right', fill='y', pady=(6, 0))
-        tv.tag_configure('erro', foreground='#c0392b')
-        self.tv = tv
-        # dois cliques numa linha: mostra tudo (nomes e erros longos ficam cortados na tabela)
+        tv = ttk.Treeview(box, columns=cols, show='headings', height=16, style='Zv.Treeview')
+        for c, label, w, anchor in (('quando', 'Quando', 100, 'w'), ('tipo', 'Tipo', 110, 'w'), ('video', 'Vídeo', 260, 'w'),
+                                    ('resultado', 'Resultado', 300, 'w'), ('tempo', 'Tempo', 80, 'e')):
+            tv.heading(c, text=label, anchor=anchor); tv.column(c, width=w, minwidth=50, anchor=anchor, stretch=(c in ('video', 'resultado')))
+        sb = ctk.CTkScrollbar(box, command=tv.yview, button_color=CARD2, button_hover_color=BORDER); tv.configure(yscrollcommand=sb.set)
+        tv.pack(side='left', fill='both', expand=True, padx=(10, 0), pady=10); sb.pack(side='right', fill='y', padx=4, pady=10)
+        tv.tag_configure('erro', foreground=RED)
+        tv.tag_configure('pulado', foreground=AMBER)
+        tv.tag_configure('comp', foreground=self.col(TEXT))
+        tv.tag_configure('odd', background=self.col(('#f7f8fb', '#1d2130')))
         tv.bind('<Double-1>', lambda e: (lambda it: it and messagebox.showinfo(APP, '\n'.join(f'{h}: {v}' for h, v in zip(
             ('Quando', 'Tipo', 'Vídeo', 'Resultado', 'Tempo'), tv.item(it, 'values')))))(tv.focus()))
+        self.tv = tv
+        return page
 
+    def _dpi(self):
+        try:
+            return float(self.root._get_window_scaling())
+        except Exception:
+            return 1.0
+
+    # ---------------------------------------------------------------- Atividade
+    def page_activity(self):
+        page = ctk.CTkFrame(self.content, fg_color='transparent', corner_radius=0)
+        head = ctk.CTkFrame(page, fg_color='transparent'); head.pack(fill='x', padx=26, pady=(22, 14))
+        self.label(head, 'Atividade', 26, 'bold').pack(anchor='w')
+        self.label(head, 'O que o ajudante está fazendo, em tempo real.', 13, color=MUTED).pack(anchor='w')
+        self.button(head, 'Copiar tudo', self.copy_log, width=110).place(relx=1.0, y=4, anchor='ne')
+        box = self.card(page); box.pack(fill='both', expand=True, padx=26, pady=(0, 22))
+        self.log = ctk.CTkTextbox(box, font=ctk.CTkFont(family='Consolas' if IS_WIN else 'monospace', size=12), fg_color=CARD, text_color=TEXT,
+                                  wrap='word', corner_radius=12, scrollbar_button_color=CARD2, scrollbar_button_hover_color=BORDER)
+        self.log.pack(fill='both', expand=True, padx=8, pady=8)
+        t = self.log._textbox
+        t.tag_configure('ok', foreground=GREEN); t.tag_configure('err', foreground=RED); t.tag_configure('note', foreground=AMBER)
+        t.tag_configure('time', foreground=self.col(MUTED)); t.tag_configure('comp', foreground=PINK)
+        for line in list(self.log_lines):
+            self._write_log(line)
+        self.log.configure(state='disabled')
+        return page
+
+    # ---------------------------------------------------------------- Configurações
+    def page_settings(self):
+        page, p = self.page_frame('Configurações', 'Mudanças valem na hora e ficam salvas.')
+        # --- uso do PC
+        b = self.section(p, 'Quanto do PC o ajudante pode usar', 'bolt', AMBER)
+        self.mode_seg = self.seg(b, ['Automático (recomendado)', 'Fixo'], lambda v: self.on_form()); self.mode_seg.pack(anchor='w', pady=(0, 12))
+        self.fr_auto = ctk.CTkFrame(b, fg_color='transparent')
+        r1 = ctk.CTkFrame(self.fr_auto, fg_color='transparent'); r1.pack(fill='x', pady=4)
+        self.label(r1, 'Enquanto você usa o PC', 13).pack(side='left')
+        self.busy_seg = self.seg(r1, ['Pausado', 'Leve', 'Médio'], lambda v: self.on_form()); self.busy_seg.pack(side='right')
+        r2 = ctk.CTkFrame(self.fr_auto, fg_color='transparent'); r2.pack(fill='x', pady=4)
+        self.label(r2, 'Quando o PC fica parado por', 13).pack(side='left')
+        self.idle_seg = self.seg(r2, ['Médio', 'Máximo'], lambda v: self.on_form()); self.idle_seg.pack(side='right')
+        self.label(r2, 'min, usar', 13).pack(side='right', padx=8)
+        self.idle_min = self.option(r2, ['1', '2', '3', '5', '10', '15', '20', '30', '45', '60', '90', '120'], self.on_form, width=70)
+        self.idle_min.pack(side='right')
+        self.v_full = tk.BooleanVar(); self.v_batt = tk.BooleanVar()
+        self.switch(self.fr_auto, 'Pausar em jogos, filmes e apresentações em tela cheia', self.v_full).pack(anchor='w', pady=(10, 4))
+        self.switch(self.fr_auto, 'Pausar quando o notebook estiver na bateria', self.v_batt).pack(anchor='w', pady=4)
+        self.fr_fixed = ctk.CTkFrame(b, fg_color='transparent')
+        self.fixed_seg = self.seg(self.fr_fixed, [LEVEL_NAMES[k] for k in zw.LEVEL_ORDER], lambda v: self.on_form()); self.fixed_seg.pack(anchor='w')
+        self.now_box = ctk.CTkFrame(b, fg_color=CARD2, corner_radius=12); self.now_box.pack(fill='x', pady=(14, 0))
+        self.lbl_now = self.label(self.now_box, '', 13, 'bold'); self.lbl_now.pack(fill='x', padx=14, pady=(10, 0))
+        self.lbl_help = self.label(self.now_box, '', 12, color=MUTED, wraplength=640); self.lbl_help.pack(fill='x', padx=14, pady=(0, 10))
+
+        # --- horário silencioso
+        b = self.section(p, 'Horário silencioso', 'clock', TEAL)
+        self.label(b, 'Num horário escolhido (por exemplo de madrugada, com o PC no quarto), o ajudante usa no máximo o nível abaixo — mesmo com o PC parado.',
+                   12, color=MUTED, wraplength=680).pack(fill='x', pady=(0, 10))
+        self.v_quiet = tk.BooleanVar()
+        self.switch(b, 'Ligar o horário silencioso', self.v_quiet).pack(anchor='w', pady=(0, 8))
+        r = ctk.CTkFrame(b, fg_color='transparent'); r.pack(fill='x')
+        hours = [f'{h:02d}:00' for h in range(24)]
+        self.label(r, 'Das', 13).pack(side='left')
+        self.q_from = self.option(r, hours, self.on_form, 90); self.q_from.pack(side='left', padx=8)
+        self.label(r, 'às', 13).pack(side='left')
+        self.q_to = self.option(r, hours, self.on_form, 90); self.q_to.pack(side='left', padx=8)
+        self.label(r, 'usar no máximo', 13).pack(side='left', padx=(10, 8))
+        self.q_level = self.seg(r, ['Pausado', 'Leve', 'Médio'], lambda v: self.on_form()); self.q_level.pack(side='left')
+
+        # --- rostos
+        b = self.section(p, 'Reconhecimento de rostos', 'face', VIOLET)
+        r = ctk.CTkFrame(b, fg_color='transparent'); r.pack(fill='x', pady=4)
+        self.label(r, 'Quadros analisados por vídeo', 13).pack(side='left')
+        self.frames_seg = self.seg(r, ['Automático', '30', '48', '64', '96', '128'], lambda v: self.on_form()); self.frames_seg.pack(side='right')
+        self.label(b, 'Mais quadros acham quem aparece pouco no vídeo, mas cada vídeo demora mais. Automático: 64 com placa de vídeo, 30 sem.',
+                   12, color=MUTED, wraplength=680).pack(fill='x', pady=(0, 8))
+        r = ctk.CTkFrame(b, fg_color='transparent'); r.pack(fill='x', pady=4)
+        self.label(r, 'Trechos lidos ao mesmo tempo (no nível Máximo)', 13).pack(side='left')
+        self.par_val = self.label(r, '', 13, 'bold', color=VIOLET); self.par_val.pack(side='right', padx=(10, 0))
+        self.par = ctk.CTkSlider(r, from_=1, to=12, number_of_steps=11, width=220, command=lambda v: self.on_form(),
+                                 progress_color=self.ac, button_color=self.ac, button_hover_color=self.ac[1], fg_color=CARD2)
+        self.par.pack(side='right')
+        self.v_hwdec = tk.BooleanVar()
+        self.switch(b, 'Ler os vídeos pela placa de vídeo (mais rápido; desliga sozinho se der problema)', self.v_hwdec).pack(anchor='w', pady=(8, 0))
+
+        # --- compressão
+        b = self.section(p, 'Compressão', 'compress', PINK)
+        self.v_comp = tk.BooleanVar(); self.v_compgpu = tk.BooleanVar()
+        self.switch(b, 'Comprimir os vídeos pedidos no app (nos níveis Médio e Máximo)', self.v_comp).pack(anchor='w', pady=(0, 6))
+        self.switch(b, 'Comprimir usando a placa de vídeo (bem mais rápido)', self.v_compgpu).pack(anchor='w')
+        self.label(b, 'A qualidade, o formato e a economia mínima são escolhidos no app Zima Video (menu → Comprimir vídeos).',
+                   12, color=MUTED, wraplength=680).pack(fill='x', pady=(8, 0))
+
+        # --- conexão
+        b = self.section(p, 'Conexão com o NAS', 'server', BLUE)
+        self.conn_txt = self.label(b, '', 13, wraplength=680); self.conn_txt.pack(fill='x')
+        self.conn_sub = self.label(b, '', 12, color=MUTED, wraplength=680); self.conn_sub.pack(fill='x', pady=(2, 10))
+        r = ctk.CTkFrame(b, fg_color='transparent'); r.pack(fill='x')
+        self.button(r, 'Alterar conexão…', self.connection_dialog, primary=True, icon='server').pack(side='left')
+        self.button(r, 'Abrir o Zima Video', self.open_web, icon='open').pack(side='left', padx=8)
+
+        # --- Windows
+        b = self.section(p, 'Windows', 'settings', GRAY)
+        self.v_startup = tk.BooleanVar(value=IS_WIN and os.path.exists(startup_link()))
+        sw = self.switch(b, 'Abrir junto com o Windows (escondido na bandeja)', self.v_startup, self.on_startup); sw.pack(anchor='w', pady=(0, 6))
+        if not IS_WIN: sw.configure(state='disabled')
+        self.v_tray = tk.BooleanVar()
+        self.switch(b, 'Ao fechar a janela, continuar trabalhando na bandeja (perto do relógio)', self.v_tray).pack(anchor='w')
+        return page
+
+    # ---------------------------------------------------------------- Aparência
+    def page_appearance(self):
+        page, p = self.page_frame('Aparência', 'Deixe o ajudante do seu jeito.')
+        b = self.section(p, 'Tema', 'palette', VIOLET)
+        self.theme_seg = self.seg(b, ['Escuro', 'Claro', 'Igual ao Windows'], self.on_theme); self.theme_seg.pack(anchor='w')
+        self.theme_seg.set({'dark': 'Escuro', 'light': 'Claro'}.get(self.cfg['theme'], 'Igual ao Windows'))
+
+        b = self.section(p, 'Cor de destaque', 'palette', self.ac[0])
+        row = ctk.CTkFrame(b, fg_color='transparent'); row.pack(anchor='w')
+        for name, (c1, c2) in ACCENTS.items():
+            cell = ctk.CTkFrame(row, fg_color='transparent'); cell.pack(side='left', padx=(0, 14))
+            on = name == self.cfg['accent']
+            ctk.CTkButton(cell, text='✓' if on else '', width=44, height=44, corner_radius=22, fg_color=c1, hover_color=c2,
+                          border_width=3 if on else 0, border_color=TEXT, font=self.font(18, 'bold'), text_color='#ffffff',
+                          command=lambda n=name: self.on_accent(n)).pack()
+            self.label(cell, name, 11, color=TEXT if on else MUTED).pack(pady=(4, 0))
+
+        b = self.section(p, 'Tamanho da interface', 'settings', TEAL)
+        self.scale_seg = self.seg(b, ['90%', '100%', '110%', '125%', '140%'], self.on_scale); self.scale_seg.pack(anchor='w')
+        self.scale_seg.set(f'{round(float(self.cfg.get("scale") or 1) * 100)}%')
+
+        b = self.section(p, 'Avisos na bandeja', 'warn', AMBER)
+        self.label(b, 'Mensagens do Windows perto do relógio quando algo importante acontece.', 12, color=MUTED).pack(fill='x', pady=(0, 8))
+        self.v_n = {}
+        for k, text in (('notify_compress', 'Quando um vídeo terminar de ser comprimido'), ('notify_library', 'Quando todos os vídeos do NAS forem analisados'),
+                        ('notify_errors', 'Quando um vídeo der erro'), ('notify_offline', 'Quando a conexão com o NAS cair')):
+            v = tk.BooleanVar(value=bool(self.cfg.get(k))); self.v_n[k] = v
+            self.switch(b, text, v).pack(anchor='w', pady=3)
+
+        b = self.section(p, 'Sobre', 'home', GRAY)
+        self.label(b, f'Zima Video — Ajudante · análise v{zw.ANALYSIS_VERSION}', 13, 'bold').pack(fill='x')
+        self.label(b, f'Pasta: {HERE}', 12, color=MUTED, wraplength=680).pack(fill='x', pady=(2, 8))
+        r = ctk.CTkFrame(b, fg_color='transparent'); r.pack(fill='x')
+        self.button(r, 'Abrir a pasta do ajudante', lambda: self.open_path(HERE)).pack(side='left')
+        self.button(r, 'Abrir o registro (ajudante.log)', lambda: self.open_path(os.path.join(HERE, 'ajudante.log'))).pack(side='left', padx=8)
+        return page
+
+    def open_path(self, p):
+        try:
+            if IS_WIN: os.startfile(p)  # noqa: S606
+            else: subprocess.Popen(['xdg-open', p])
+        except Exception as e:
+            messagebox.showwarning(APP, str(e))
+
+    # ================================================================ formulário
     def load_form(self):
         c = self.cfg
-        self.mode.set(c['mode'])
-        self.busy.set(LEVEL_NAMES.get(c['busy_level'], 'Leve'))
-        self.idle.set(LEVEL_NAMES.get(c['idle_level'], 'Máximo'))
-        self.idle_min.delete(0, 'end'); self.idle_min.insert(0, str(c['idle_minutes']))
+        self.mode_seg.set('Fixo' if c['mode'] == 'fixo' else 'Automático (recomendado)')
+        self.busy_seg.set(LEVEL_NAMES.get(c['busy_level'], 'Leve'))
+        self.idle_seg.set(LEVEL_NAMES.get(c['idle_level'], 'Máximo'))
+        self.idle_min.set(str(c['idle_minutes']))
         self.v_full.set(bool(c['pause_fullscreen'])); self.v_batt.set(bool(c['pause_battery']))
-        self.scale.set(zw.LEVEL_ORDER.index(c.get('fixed_level', 'medio')))
+        self.fixed_seg.set(LEVEL_NAMES.get(c.get('fixed_level', 'medio'), 'Médio'))
+        self.v_quiet.set(bool(c['quiet'])); self.q_from.set(f'{int(c["quiet_from"]):02d}:00'); self.q_to.set(f'{int(c["quiet_to"]):02d}:00')
+        self.q_level.set(LEVEL_NAMES.get(c['quiet_level'], 'Leve'))
+        self.frames_seg.set(str(c['frames']) if c.get('frames') else 'Automático')
+        self.par.set(int(c.get('parallel') or 8)); self.par_val.configure(text=str(int(c.get('parallel') or 8)))
+        self.v_hwdec.set(bool(c.get('hwdec', True)))
         self.v_tray.set(bool(c['close_to_tray']))
         self.v_comp.set(bool(c['compress'])); self.v_compgpu.set(bool(c['compress_gpu']))
         self.show_mode()
+        self.render_connection()
 
     def show_mode(self):
-        if self.mode.get() == 'auto':
-            self.fr_fixed.pack_forget(); self.fr_auto.pack(fill='x', pady=(8, 0), before=self.lbl_now)
+        if self.mode_seg.get() == 'Fixo':
+            self.fr_auto.pack_forget(); self.fr_fixed.pack(fill='x', before=self.now_box)
         else:
-            self.fr_auto.pack_forget(); self.fr_fixed.pack(fill='x', before=self.lbl_now)
-
-    def on_scale(self, v):
-        if self._loading:
-            return
-        i = int(round(float(v)))
-        if abs(float(v) - i) > 0.01:
-            self.scale.set(i); return
-        self.on_form()
+            self.fr_fixed.pack_forget(); self.fr_auto.pack(fill='x', before=self.now_box)
 
     def on_form(self):
         if self._loading:
             return
         c = self.cfg
-        c['mode'] = self.mode.get()
-        c['busy_level'] = NAME_TO_LEVEL.get(self.busy.get(), 'leve')
-        c['idle_level'] = NAME_TO_LEVEL.get(self.idle.get(), 'maximo')
+        c['mode'] = 'fixo' if self.mode_seg.get() == 'Fixo' else 'auto'
+        c['busy_level'] = NAME_TO_LEVEL.get(self.busy_seg.get(), 'leve')
+        c['idle_level'] = NAME_TO_LEVEL.get(self.idle_seg.get(), 'maximo')
         try: c['idle_minutes'] = max(1, min(120, int(self.idle_min.get())))
         except ValueError: pass
         c['pause_fullscreen'] = bool(self.v_full.get()); c['pause_battery'] = bool(self.v_batt.get())
-        c['fixed_level'] = zw.LEVEL_ORDER[int(round(float(self.scale.get())))]
+        c['fixed_level'] = NAME_TO_LEVEL.get(self.fixed_seg.get(), 'medio')
+        c['quiet'] = bool(self.v_quiet.get()); c['quiet_from'] = int(self.q_from.get()[:2]); c['quiet_to'] = int(self.q_to.get()[:2])
+        c['quiet_level'] = NAME_TO_LEVEL.get(self.q_level.get(), 'leve')
+        fr = self.frames_seg.get()
+        if fr.isdigit(): c['frames'] = int(fr)
+        else: c.pop('frames', None)
+        c['parallel'] = int(round(self.par.get())); self.par_val.configure(text=str(c['parallel']))
+        c['hwdec'] = bool(self.v_hwdec.get())
+        if self.helper and not c['hwdec']:
+            self.helper.hwdec = False
+        elif self.helper and c['hwdec'] and self.helper.hwdec_fail < 3:
+            self.helper.hwdec = True
         c['close_to_tray'] = bool(self.v_tray.get())
         c['compress'] = bool(self.v_comp.get()); c['compress_gpu'] = bool(self.v_compgpu.get())
+        for k, v in getattr(self, 'v_n', {}).items():
+            c[k] = bool(v.get())
         self.show_mode()
-        try: zw.save_config(c)
-        except Exception: pass
+        self.save()
         self.policy_tick(once=True)
+
+    def save(self):
+        try: zw.save_config(self.cfg)
+        except Exception: pass
 
     def on_startup(self):
         on = bool(self.v_startup.get())
@@ -380,51 +842,95 @@ class App:
             self.v_startup.set(False)
             messagebox.showwarning(APP, 'Não consegui criar o atalho na pasta Inicializar do Windows.')
 
-    # ---------------- decide o nível conforme o uso do PC
+    # --- aparência: tema e cor mudam a janela toda (monta de novo, sem parar o trabalho)
+    def on_theme(self, v):
+        self.cfg['theme'] = {'Escuro': 'dark', 'Claro': 'light'}.get(v, 'system'); self.save()
+        ctk.set_appearance_mode({'dark': 'dark', 'light': 'light'}.get(self.cfg['theme'], 'system'))
+        self.root.after(50, self.rebuild)
+
+    def on_accent(self, name):
+        self.cfg['accent'] = name; self.save()
+        self.root.after(10, self.rebuild)
+
+    def on_scale(self, v):
+        self.cfg['scale'] = int(v.rstrip('%')) / 100; self.save()
+        ctk.set_widget_scaling(self.cfg['scale'])
+        self.root.after(50, self.rebuild)
+
+    def rebuild(self):
+        self._loading = True
+        page = self.page
+        self.shell.destroy()
+        self.build()
+        self.load_form()
+        self.show_page(page)
+        self._loading = False
+        self.draw_history(); self.render_state(); self.policy_tick(once=True); self.tick_clock(again=False)
+        if self.last_res:
+            self.render_resources(self.last_res)
+
+    # ================================================================ decide o nível conforme o uso do PC
+    def quiet_now(self):
+        c = self.cfg
+        if not c.get('quiet'):
+            return False
+        a, b, h = int(c['quiet_from']), int(c['quiet_to']), time.localtime().tm_hour
+        if a == b:
+            return False
+        return a <= h < b if a < b else (h >= a or h < b)
+
     def decide(self):
         c = self.cfg
         if self.manual_pause:
             return 'pausado', 'pausado por você'
         if c['mode'] == 'fixo':
-            return c['fixed_level'], 'nível fixo'
-        if c['pause_fullscreen'] and fullscreen_busy():
+            level, why = c['fixed_level'], 'nível fixo'
+        elif c['pause_fullscreen'] and fullscreen_busy():
             return 'pausado', 'jogo, filme ou apresentação em tela cheia'
-        if c['pause_battery'] and on_battery():
+        elif c['pause_battery'] and on_battery():
             return 'pausado', 'notebook na bateria'
-        idle = idle_seconds()
-        if idle >= c['idle_minutes'] * 60:
-            return c['idle_level'], f'PC parado há {int(idle // 60)} min'
-        return c['busy_level'], 'você está usando o PC'
+        else:
+            idle = idle_seconds()
+            if idle >= c['idle_minutes'] * 60:
+                level, why = c['idle_level'], f'PC parado há {int(idle // 60)} min'
+            else:
+                level, why = c['busy_level'], 'você está usando o PC'
+        if self.quiet_now():
+            q = c.get('quiet_level', 'leve')
+            if zw.LEVEL_ORDER.index(level) > zw.LEVEL_ORDER.index(q):
+                level, why = q, f'horário silencioso (até {int(c["quiet_to"]):02d}:00)'
+        return level, why
 
     def policy_tick(self, once=False):
         if self.cfg.get('mode') not in ('auto', 'fixo'):
             self.cfg['mode'] = 'auto'
         level, why = self.decide()
+        self.why = why
         if self.helper:
             self.helper.set_level(level)
-        if getattr(self, 'comp', None):
+        if self.comp:
             self.comp.set_level(level)
         info = zw.LEVELS[level]
-        self.lbl_now.configure(text=f'Agora: {info["nome"]} — {why}')
-        helps = {
-            'pausado': 'Não usa o PC agora.',
-            'leve': 'Usa pouco: um quadro por vez, descansando a maior parte do tempo e com prioridade mínima.',
-            'medio': 'Uso moderado: trabalha cerca de 60% do tempo, com prioridade baixa.',
-            'maximo': 'Usa o que puder para terminar mais rápido (ainda com prioridade abaixo dos seus programas).',
-        }
-        self.lbl_help.configure(text=helps[level])
+        try:
+            self.lbl_now.configure(text=f'Agora: {info["nome"]} — {why}', text_color=LEVEL_COLORS[level])
+            self.lbl_help.configure(text=LEVEL_HELP[level])
+            self.level_chip.configure(text=f'  Nível {info["nome"]}  ', fg_color=LEVEL_COLORS[level])
+            self.side_level.configure(text=f'{info["nome"]} · {why}')
+            self.dash_sub.configure(text=f'Agora: {info["nome"]} — {why}')
+            self.btn_pause.configure(text='Continuar' if self.manual_pause else 'Pausar', image=self.img('play' if self.manual_pause else 'pause', '#ffffff', 16))
+        except Exception:
+            pass
         if level != self.last_level:
             self.last_level = level
-            self.update_tray()
-        self.btn_pause.configure(text='Continuar' if self.manual_pause else 'Pausar')
+            self.update_tray(); self.render_compress()
         if not once:
             self.root.after(2000, self.policy_tick)
 
     def toggle_pause(self):
         self.manual_pause = not self.manual_pause
-        self.policy_tick(once=True)
+        self.policy_tick(once=True); self.render_state()
 
-    # ---------------- ajudante
+    # ================================================================ ajudante
     def start_helper(self):
         if self.helper:
             self.helper.stop()
@@ -432,17 +938,21 @@ class App:
         level, _ = self.decide()
         self.helper.level = level
         self.helper.start()
-        if getattr(self, 'comp', None):
+        if self.comp:
             self.comp.stop()
         self.comp = zc.Compressor(self.cfg, on_event=lambda k, d: self.q.put((k, d)))
         self.comp.set_level(level)
         self.comp.start()
+        self.render_connection()
 
     def poll(self):
         try:
             while True:
                 kind, data = self.q.get_nowait()
-                self.handle(kind, data)
+                try:
+                    self.handle(kind, data)
+                except Exception as e:  # um erro de tela nunca para o trabalho
+                    print('tela:', repr(e))
         except queue.Empty:
             pass
         self.root.after(200, self.poll)
@@ -451,131 +961,259 @@ class App:
         if kind == 'log':
             self.add_log(data)
         elif kind == 'state':
+            prev = self.state.get('state')
             self.state = data; self.render_state()
+            if data.get('state') == 'offline' and prev != 'offline':
+                self.notify('notify_offline', 'Sem conexão com o NAS. Vou tentando de novo sozinho.', once=600)
         elif kind == 'progress':
-            self.pb.configure(value=100 * data['frames'] / max(1, data['total']))
-            if data.get('fps') is not None:
-                self.speed = data; self.render_state()
+            self.f_prog = data['frames'] / max(1, data['total']); self.f_bar.set(self.f_prog)
+            self.speed = data; self.render_state()
         elif kind == 'done':
-            self.pb.configure(value=0); self.render_state()
+            self.f_prog = 0; self.f_bar.set(0)
+            self.people_found += int(data.get('people') or 0)
+            self.done_times.append(time.time())
             self.add_history({'kind': 'faces', 'name': os.path.basename(data.get('path', '')), 'people': data.get('people'), 'ms': data.get('ms'), 'status': 'done'})
+            self.render_state()
         elif kind == 'failed':
             self.add_history({'kind': 'faces', 'name': os.path.basename(data.get('path', '')), 'error': data.get('error'), 'status': 'failed'})
+            self.notify('notify_errors', f'Erro ao analisar {os.path.basename(data.get("path", ""))}: {data.get("error", "")}'[:200])
         elif kind == 'cdone':
             self.add_history(dict(data, kind='compress')); self.render_state()
+            if data.get('status') == 'done':
+                self.notify('notify_compress', f'{data.get("name")} comprimido: {zc.fmt_size(data.get("before"))} → {zc.fmt_size(data.get("after"))}')
+            elif data.get('status') == 'failed':
+                self.notify('notify_errors', f'Erro ao comprimir {data.get("name")}: {data.get("error", "")}'[:200])
         elif kind == 'server':
+            prev = self.server_progress
             self.server_progress = data; self.render_state()
-        elif kind == 'compress':
+            if prev and data.get('total') and data.get('done', 0) >= data['total'] > prev.get('done', 0):
+                self.notify('notify_library', f'Todos os {fmt_n(data["total"])} vídeos do NAS foram analisados.')
+        elif kind in ('compress', 'level'):
             self.render_state()
         elif kind == 'device':
-            self.render_state()
-        elif kind == 'level':  # o ajudante mudou de nível
-            self.render_state()
+            self.device = data; self.render_state(); self.render_connection()
         elif kind == 'cmd' and data in ('show', 'toggle_pause', 'quit'):
             getattr(self, data)()
         elif kind == 'pick':  # escolhido no menu da bandeja
             self.choose_level(data)
 
+    def notify(self, key, msg, once=0):
+        if not self.cfg.get(key) or not self.tray:
+            return
+        if once and time.time() - self._notified.get(key, 0) < once:
+            return
+        self._notified[key] = time.time()
+        try: self.tray.notify(msg, APP)
+        except Exception: pass
+
+    # ================================================================ desenho do estado
     def render_state(self):
         s = self.state.get('state'); h = self.helper
-        paused = h and h.level == 'pausado'
-        texts = {'starting': ('Iniciando…', '#999'), 'working': ('Analisando', '#2bb673'), 'idle': ('Tudo analisado — aguardando vídeos novos', '#3ea6ff'),
-                 'offline': ('Sem conexão com o Zima Video', '#e5484d'), 'error': ('Erro', '#e5484d'), 'paused': ('Pausado', '#999'), 'stopped': ('Parado', '#999')}
-        t, col = texts.get(s, ('…', '#999'))
+        paused = bool(h and h.level == 'pausado')
+        text, color, _ = STATE_STYLE.get(s, ('…', GRAY, 'idle'))
         if paused and s not in ('offline', 'error'):
-            t, col = 'Pausado', '#999'
-        self.lbl_state.configure(text=t); self.dot.itemconfigure(self.dot_id, fill=col)
+            text, color = 'Pausado', GRAY
+        self.side_state.configure(text=text); self.side_dot.configure(image=self.dot_img(color))
+        # --- rostos
+        short = {'Analisando rostos': 'Analisando', 'Tudo analisado': 'Em dia', 'Sem conexão com o NAS': 'Sem conexão'}.get(text, text)
+        self.f_state.configure(text=f'  {short}  ', fg_color=color)
+        sp = self.speed if s == 'working' else None
         if s == 'working' and not paused:
-            self.lbl_file.configure(text=os.path.basename(self.state.get('path', '')))
+            self.f_name.configure(text=os.path.basename(self.state.get('path', '')))
         elif s in ('offline', 'error'):
-            self.lbl_file.configure(text=self.state.get('msg', '')[:120])
+            self.f_name.configure(text=self.state.get('msg', '')[:160])
+        elif s == 'idle':
+            self.f_name.configure(text='Todos os vídeos do NAS já foram analisados. Aguardando vídeos novos.')
         else:
-            self.lbl_file.configure(text='')
+            self.f_name.configure(text='')
+        self.f_bar.set(getattr(self, 'f_prog', 0) if s == 'working' else 0)
         parts = []
-        if h:
-            parts.append(f'Nesta sessão: {h.done} vídeo(s)' + (f', {h.failed} com erro' if h.failed else '') + (f' · usando {h.device}' if h.device else ''))
-            sp = getattr(self, 'speed', None)
-            if sp and self.state.get('state') == 'working':
-                parts.append(f'Velocidade: {sp["fps"]:.0f} quadros/s · análise ocupando {sp["busy"] * 100:.0f}% do tempo'
-                             + (' (o resto é leitura dos vídeos pela rede)' if sp['busy'] < 0.6 and h.level == 'maximo' else ''))
-        if self.server_progress:
-            p = self.server_progress
-            parts.append(f'Biblioteca: {p.get("done", 0)} de {p.get("total", 0)} vídeos analisados')
-        self.lbl_stats.configure(text='\n'.join(parts))
+        if sp:
+            parts.append(f'{sp["frames"]} de {sp["total"]} pontos do vídeo · {sp["fps"]:.0f} quadros/s · análise ocupando {sp["busy"] * 100:.0f}% do tempo'
+                         + (' (o resto é leitura dos vídeos pela rede)' if sp['busy'] < 0.6 and h and h.level == 'maximo' else ''))
+        if h and h.device:
+            parts.append(f'Usando: {h.device}' + (' · leitura pela placa de vídeo' if h.hwdec else ''))
+        if h and h.done:
+            recent = [t for t in self.done_times if time.time() - t < 3600]
+            parts.append(f'Média: {self.avg_secs():.0f} s por vídeo' + (f' · {len(recent)} na última hora' if recent else ''))
+        self.f_info.configure(text='\n'.join(parts) or ('Aguardando…' if not paused else 'Pausado — continua sozinho quando o nível permitir.'))
+        # --- números
+        hist_today = self.hist_totals(time.time() - self._since_midnight())
+        hist_all = self.hist_totals(0)
+        v, sub = self.stats['videos']
+        v.configure(text=fmt_n(h.done if h else 0))
+        sub.configure(text=f'nesta sessão\nhoje {fmt_n(hist_today["faces"])} · total {fmt_n(hist_all["faces"])}' + (f' · {h.failed} erro(s)' if h and h.failed else ''))
+        v, sub = self.stats['people']
+        v.configure(text=fmt_n(self.people_found))
+        sub.configure(text=f'nesta sessão\nmédia de {self.people_found / max(1, h.done if h else 0):.1f} por vídeo' if h and h.done else 'nesta sessão\n ')
+        cp = self.comp
+        v, sub = self.stats['comp']
+        v.configure(text=fmt_n(cp.done if cp else 0))
+        sub.configure(text=f'nesta sessão\ntotal {fmt_n(hist_all["comp"])}' + (f' · {cp.skipped} sem ganho' if cp and getattr(cp, 'skipped', 0) else ''))
+        v, sub = self.stats['saved']
+        v.configure(text=zc.fmt_size(cp.saved if cp else 0) if cp and cp.saved else '0 GB')
+        sub.configure(text=f'nesta sessão\ntotal {zc.fmt_size(hist_all["saved"])}')
+        # --- biblioteca
+        p = self.server_progress
+        if p and p.get('total'):
+            done, total = int(p.get('done', 0)), int(p.get('total', 0))
+            self.lib_bar.set(done / total); self.lib_pct.configure(text=f'{done * 100 // total}%')
+            left = max(0, total - done)
+            rate = self.rate_per_hour()
+            eta = f' · faltam {fmt_n(left)}' + (f', ~{fmt_dur(left / rate * 3600)} no ritmo atual ({rate:.0f} vídeos/h)' if rate and left else '') if left else ' · tudo pronto!'
+            self.lib_txt.configure(text=f'{fmt_n(done)} de {fmt_n(total)} vídeos analisados{eta}')
         self.render_compress()
         self.update_tray()
 
+    def avg_secs(self):
+        rec = [h.get('ms') or 0 for h in self.history[-50:] if h.get('kind') == 'faces' and h.get('status') == 'done']
+        return (sum(rec) / len(rec) / 1000) if rec else 0
+
+    def rate_per_hour(self):
+        t = [x for x in self.done_times if time.time() - x < 3600]
+        if len(t) < 3:
+            return 0
+        span = max(60, time.time() - t[0])
+        return len(t) / span * 3600
+
+    def _since_midnight(self):
+        lt = time.localtime()
+        return lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec
+
+    def hist_totals(self, since):
+        out = {'faces': 0, 'comp': 0, 'saved': 0, 'errors': 0, 'people': 0}
+        for h in self.history:
+            if h.get('at', 0) < since:
+                continue
+            if h.get('status') == 'failed':
+                out['errors'] += 1
+            elif h.get('kind') == 'faces':
+                out['faces'] += 1; out['people'] += int(h.get('people') or 0)
+            elif h.get('status') == 'done':
+                out['comp'] += 1; out['saved'] += max(0, (h.get('before') or 0) - (h.get('after') or 0))
+        return out
+
     def render_compress(self):
-        cp = getattr(self, 'comp', None)
-        if not cp:
+        cp = self.comp
+        if not hasattr(self, 'c_state'):
             return
-        cur = cp.current
         if not self.cfg.get('compress', True):
-            self.lbl_cfile.configure(text='Desligada (marque “Comprimir os vídeos pedidos no app” na aba Uso do PC)')
-            self.pbc.configure(value=0); self.lbl_cstats.configure(text=''); return
+            self.c_state.configure(text='  Desligada  ', fg_color=GRAY)
+            self.c_name.configure(text='Compressão desligada')
+            self.c_info.configure(text='Ligue em Configurações → Compressão.'); self.c_bar.set(0); return
+        cur = cp.current if cp else None
         if cur:
-            stage = {'comprimindo': 'Comprimindo', 'pausada': 'Pausada (você está usando o PC)', 'enviando': 'Enviando para o NAS',
-                     'medindo qualidade': 'Medindo a qualidade em trechos', 'preparando': 'Preparando'}.get(cur['stage'], cur['stage'])
-            self.lbl_cfile.configure(text=f'{stage}: {cur["name"]}')
-            self.pbc.configure(value=cur.get('pct') or 0)
+            stage = {'comprimindo': 'Comprimindo', 'pausada': 'Pausada', 'enviando': 'Enviando para o NAS',
+                     'medindo qualidade': 'Medindo a qualidade', 'preparando': 'Preparando'}.get(cur['stage'], cur['stage'])
+            self.c_state.configure(text=f'  {stage}  ', fg_color=AMBER if cur['stage'] == 'pausada' else PINK)
+            self.c_name.configure(text=cur['name'])
+            self.c_bar.set((cur.get('pct') or 0) / 100)
             bits = [f'{cur.get("pct") or 0}%']
             if cur['stage'] == 'comprimindo':
-                if cur.get('speed'): bits.append(f'{cur["speed"]} a velocidade normal do vídeo')
+                if cur.get('speed'): bits.append(f'{cur["speed"]} a velocidade do vídeo')
                 if cur.get('eta') is not None: bits.append(f'falta ~{fmt_dur(cur["eta"])}')
             bits.append(f'{(cur.get("codec") or "").upper()} pela {cur["enc"]}')
             if cur.get('vmaf') is not None: bits.append(f'ajuste {cur.get("q")} → VMAF {cur["vmaf"]:.1f}')
-            line = ' · '.join(bits)
+            self.c_info.configure(text=' · '.join(bits) + ('\nPausada porque você está usando o PC.' if cur['stage'] == 'pausada' else ''))
         else:
-            self.pbc.configure(value=0)
-            self.lbl_cfile.configure(text='Aguardando vídeos para comprimir' if self.last_level in ('medio', 'maximo') else 'Espera o nível Médio ou Máximo (PC parado, no modo Automático)')
-            line = ''
-        tot = (f'Nesta sessão: {cp.done} comprimido(s) · economia {zc.fmt_size(cp.saved)}' + (f' · {cp.skipped} pulado(s) por não compensar' if getattr(cp, 'skipped', 0) else '')
-               + (f' · {cp.failed} com erro' if cp.failed else ''))
-        self.lbl_cstats.configure(text='\n'.join(x for x in (line, tot) if x))
+            self.c_bar.set(0)
+            ready = self.last_level in ('medio', 'maximo')
+            self.c_state.configure(text='  Aguardando  ' if ready else '  Em espera  ', fg_color=BLUE if ready else GRAY)
+            self.c_name.configure(text='Nenhum vídeo comprimindo agora')
+            self.c_info.configure(text='Comprime os vídeos pedidos no app assim que houver algum na fila.' if ready
+                                  else 'Só comprime nos níveis Médio ou Máximo (com o PC parado, no modo Automático).')
 
-    # ---------------- uso do sistema
+    def render_connection(self):
+        if not hasattr(self, 'conn_txt'):
+            return
+        if self.cfg.get('server'):
+            self.conn_txt.configure(text=f'Conectado a {self.cfg["server"]}')
+            name = self.cfg.get('pc_name') or socket.gethostname()
+            self.conn_sub.configure(text=f'Este PC aparece no app como “{name}”' + (f' · análise com {self.helper.device}' if self.helper and self.helper.device else ''))
+        else:
+            self.conn_txt.configure(text='Ainda não conectado')
+            self.conn_sub.configure(text='No app Zima Video: menu ⋮ → Reconhecimento facial → “Conectar ajudante”.')
+
+    def tick_clock(self, again=True):
+        up = time.time() - self.started
+        try: self.side_up.configure(text=f'Aberto há {fmt_dur(up)}')
+        except Exception: pass
+        if again:
+            self.root.after(15000 if up > 600 else 5000, self.tick_clock)
+
+    # ================================================================ uso do sistema
     def tick_resources(self):
         try:
             if not hasattr(self, 'mon'):
                 self.mon = sysmon.SysMon()
             r = self.mon.read()
-            def setbar(k, pct, txt):
-                bar, lab = self.res[k]; bar.configure(value=max(0, min(100, pct or 0))); lab.configure(text=txt)
-            if 'cpu' in r:
-                setbar('cpu', r['cpu'], f'{r["cpu"]:.0f}%  (ajudante {r.get("cpu_mine", 0):.0f}%)')
-                setbar('mem', r['mem'], f'{r["mem"]:.0f}%  (ajudante {sysmon.fmt_bytes(r.get("mem_mine"))})')
-            else:
-                setbar('cpu', 0, 'instale o componente psutil'); setbar('mem', 0, '—')
-            g = r.get('gpu')
-            if g:
-                mine = sum(g['mine'].values())
-                setbar('gpu', g['total'], f'{g["total"]:.0f}%  (ajudante {min(100, mine):.0f}%)')
-                eng = [f'{sysmon.ENGINE_NAMES.get(k, k)} {v:.0f}%' for k, v in sorted(g['types'].items(), key=lambda x: -x[1]) if v >= 1 and k in sysmon.ENGINE_NAMES]
-                self.lbl_gpu_eng.configure(text=('Placa por função: ' + ' · '.join(eng[:4])) if eng else 'Placa por função: tudo parado')
-                if g.get('mem') is not None:
-                    setbar('vram', 0, sysmon.fmt_bytes(g['mem']) + ' em uso')
-                    self.res['vram'][0].configure(mode='indeterminate'); self.res['vram'][0].stop()
-            else:
-                setbar('gpu', 0, 'disponível só no Windows' if not sysmon.IS_WIN else 'sem contadores da placa neste Windows')
-                setbar('vram', 0, '—'); self.lbl_gpu_eng.configure(text='')
+            self.last_res = r
+            self.res_hist['cpu'].append(r.get('cpu') or 0); self.res_hist['mem'].append(r.get('mem') or 0)
+            self.res_hist['gpu'].append((r.get('gpu') or {}).get('total') or 0)
+            self.render_resources(r)
         except Exception as e:
-            self.lbl_gpu_eng.configure(text=f'Uso do sistema indisponível: {e}')
+            try: self.lbl_gpu_eng.configure(text=f'Uso do sistema indisponível: {e}')
+            except Exception: pass
         self.root.after(2000, self.tick_resources)
 
-    # ---------------- histórico
-    HIST_FILE = os.path.join(HERE, 'historico.json')
+    def render_resources(self, r):
+        def setbar(k, pct, val, sub=''):
+            bar, lab, s = self.res[k]; bar.set(max(0, min(100, pct or 0)) / 100); lab.configure(text=val); s.configure(text=sub)
+        if 'cpu' in r:
+            setbar('cpu', r['cpu'], f'{r["cpu"]:.0f}%', f'ajudante: {r.get("cpu_mine", 0):.0f}%')
+            setbar('mem', r['mem'], f'{r["mem"]:.0f}%', f'ajudante: {sysmon.fmt_bytes(r.get("mem_mine"))} de {sysmon.fmt_bytes(r.get("mem_total"))}')
+        else:
+            setbar('cpu', 0, '—', 'instale o componente psutil'); setbar('mem', 0, '—')
+        g = r.get('gpu')
+        if g:
+            mine = sum(g['mine'].values())
+            setbar('gpu', g['total'], f'{g["total"]:.0f}%', f'ajudante: {min(100, mine):.0f}%')
+            eng = [f'{sysmon.ENGINE_NAMES.get(k, k)} {v:.0f}%' for k, v in sorted(g['types'].items(), key=lambda x: -x[1]) if v >= 1 and k in sysmon.ENGINE_NAMES]
+            self.lbl_gpu_eng.configure(text=(' · '.join(eng[:3])) if eng else 'placa de vídeo parada')
+            if g.get('mem') is not None:
+                setbar('vram', 0, sysmon.fmt_bytes(g['mem']), 'em uso agora')
+        else:
+            setbar('gpu', 0, '—', 'disponível só no Windows' if not sysmon.IS_WIN else 'sem contadores da placa neste Windows')
+            setbar('vram', 0, '—'); self.lbl_gpu_eng.configure(text='')
+        self.draw_spark()
 
-    def load_history(self):
+    def draw_spark(self):
+        c = getattr(self, 'spark', None)
+        if not c or not c.winfo_exists():
+            return
+        c.configure(bg=self.col(CARD))
+        c.delete('all')
+        w, h = max(10, c.winfo_width()), max(10, c.winfo_height())
+        grid = self.col(BORDER)
+        for k in (0.25, 0.5, 0.75):
+            c.create_line(0, h * k, w, h * k, fill=grid, dash=(2, 4))
+        for key, color in (('mem', GREEN), ('gpu', VIOLET), ('cpu', BLUE)):
+            vals = list(self.res_hist[key]); n = len(vals)
+            pts = []
+            for i, v in enumerate(vals):
+                pts += [w * i / (n - 1), h - 3 - (h - 6) * max(0, min(100, v)) / 100]
+            if key != 'mem':  # área preenchida suave
+                c.create_polygon(*([0, h] + pts + [w, h]), fill=self._mix(color, self.col(CARD), 0.18), outline='')
+            c.create_line(*pts, fill=color, width=2, smooth=True)
+
+    @staticmethod
+    def _mix(a, b, t):
+        ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]; cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+        return '#' + ''.join(f'{int(cb[i] + (ca[i] - cb[i]) * t):02x}' for i in range(3))
+
+    # ================================================================ histórico
+    def load_history(self, draw=True):
         try:
             with open(self.HIST_FILE, encoding='utf-8') as f:
                 self.history = json.load(f)
         except Exception:
             self.history = []
-        self.draw_history()
+        if draw:
+            self.draw_history()
 
     def add_history(self, rec):
         rec['at'] = time.time()
-        self.history.append(rec); self.history = self.history[-1500:]
+        self.history.append(rec); self.history = self.history[-3000:]
         try:
             with open(self.HIST_FILE + '.tmp', 'w', encoding='utf-8') as f:
                 json.dump(self.history, f, ensure_ascii=False)
@@ -591,75 +1229,120 @@ class App:
             except Exception: pass
             self.draw_history()
 
+    def on_hist_filter(self, v):
+        self.hist_filter = v; self.draw_history()
+
     def draw_history(self):
+        if not hasattr(self, 'tv'):
+            return
         tv = self.tv
         tv.delete(*tv.get_children())
-        for h in reversed(self.history[-400:]):
+        f = self.hist_filter; q = (self.hsearch.get() or '').strip().lower()
+        n = 0
+        for h in reversed(self.history):
+            if n >= 600:
+                break
+            failed = h.get('status') == 'failed'
+            if (f == 'Rostos' and h.get('kind') != 'faces') or (f == 'Compressão' and h.get('kind') != 'compress') or (f == 'Erros' and not failed):
+                continue
+            if q and q not in (h.get('name') or '').lower():
+                continue
             when = time.strftime('%d/%m %H:%M', time.localtime(h.get('at', 0)))
+            tags = ['odd'] if n % 2 else []
             if h.get('kind') == 'faces':
-                res = h['error'] if h.get('status') == 'failed' else f'{h.get("people", 0)} pessoa(s)'
-                tv.insert('', 'end', values=(when, 'Rostos', h.get('name', ''), res, fmt_dur((h.get('ms') or 0) / 1000)),
-                          tags=('erro',) if h.get('status') == 'failed' else ())
+                res = h['error'] if failed else f'{h.get("people", 0)} pessoa(s)'
+                vals = (when, 'Rostos', h.get('name', ''), res, fmt_dur((h.get('ms') or 0) / 1000))
             else:
                 st = h.get('status')
                 if st == 'done':
-                    res = f'{zc.fmt_size(h.get("before"))} → {zc.fmt_size(h.get("after"))} ({(h.get("codec") or "").upper()}' + (f', VMAF {h["vmaf"]:.1f})' if h.get('vmaf') else ')')
+                    b, a = h.get('before') or 0, h.get('after') or 0
+                    res = f'{zc.fmt_size(b)} → {zc.fmt_size(a)}' + (f' (−{(1 - a / b) * 100:.0f}%' if b else ' (') + f', {(h.get("codec") or "").upper()}' + (f', VMAF {h["vmaf"]:.1f})' if h.get('vmaf') else ')')
                 elif st == 'skipped':
-                    res = h.get('note') or 'não ficou menor (mantido)'
+                    res = h.get('note') or 'não ficou menor (mantido)'; tags.append('pulado')
                 else:
                     res = h.get('error') or 'erro'
-                tv.insert('', 'end', values=(when, 'Compressão', h.get('name', ''), res, fmt_dur(h.get('secs') or 0)),
-                          tags=('erro',) if st == 'failed' else ())
-        faces = [h for h in self.history if h.get('kind') == 'faces' and h.get('status') != 'failed']
-        comp = [h for h in self.history if h.get('kind') == 'compress' and h.get('status') == 'done']
-        saved = sum(max(0, (h.get('before') or 0) - (h.get('after') or 0)) for h in comp)
-        self.lbl_hist.configure(text=f'Rostos: {len(faces)} vídeo(s) analisado(s) · Compressão: {len(comp)} vídeo(s), economia de {zc.fmt_size(saved)}')
+                vals = (when, 'Compressão', h.get('name', ''), res, fmt_dur(h.get('secs') or 0))
+            if failed:
+                tags.append('erro')
+            tv.insert('', 'end', values=vals, tags=tuple(tags))
+            n += 1
+        now = time.time()
+        for k, since in (('hoje', now - self._since_midnight()), ('semana', now - 7 * 86400), ('tudo', 0)):
+            t = self.hist_totals(since)
+            v, s = self.hsum[k]
+            v.configure(text=f'{fmt_n(t["faces"])} vídeos')
+            s.configure(text=f'{fmt_n(t["people"])} pessoas encontradas · {fmt_n(t["comp"])} comprimidos · {zc.fmt_size(t["saved"])} economizados'
+                        + (f' · {t["errors"]} erro(s)' if t['errors'] else ''))
 
+    # ================================================================ atividade
     def add_log(self, line):
+        self.log_lines.append(line)
+        if not hasattr(self, 'log'):
+            return
         self.log.configure(state='normal')
-        self.log.insert('end', line + '\n')
-        n = int(self.log.index('end-1c').split('.')[0])
-        if n > 300: self.log.delete('1.0', f'{n - 300}.0')
+        self._write_log(line)
+        n = int(self.log._textbox.index('end-1c').split('.')[0])
+        if n > 400: self.log._textbox.delete('1.0', f'{n - 400}.0')
         self.log.see('end'); self.log.configure(state='disabled')
+
+    def _write_log(self, line):
+        t = self.log._textbox
+        ts, rest = (line[:9], line[9:]) if len(line) > 9 and line[2] == ':' and line[5] == ':' else ('', line)
+        tag = 'ok' if rest.lstrip().startswith('✓') else 'err' if rest.lstrip().startswith('✗') or 'Erro' in rest[:12] else \
+              'note' if rest.lstrip().startswith('•') else 'comp' if 'ompress' in rest[:40] or 'ompri' in rest[:40] else ''
+        if ts:
+            t.insert('end', ts, ('time',))
+        t.insert('end', rest + '\n', (tag,) if tag else ())
+
+    def copy_log(self):
+        self.root.clipboard_clear(); self.root.clipboard_append('\n'.join(self.log_lines))
 
     def open_web(self):
         if self.cfg.get('server'): webbrowser.open(self.cfg['server'])
 
-    # ---------------- conexão
+    # ================================================================ conexão
     def connection_dialog(self, first=False):
-        d = tk.Toplevel(self.root); d.title('Conectar ao Zima Video'); d.transient(self.root); d.resizable(False, False)
-        f = ttk.Frame(d, padding=14); f.pack()
-        ttk.Label(f, text='No app Zima Video: menu ⋮ → Pessoas → “Conectar ajudante”\nmostra o endereço e gera o código.', justify='left').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 10))
-        ttk.Label(f, text='Endereço:').grid(row=1, column=0, sticky='w')
-        e1 = ttk.Entry(f, width=40); e1.grid(row=1, column=1, pady=3); e1.insert(0, self.cfg.get('server', 'http://'))
-        ttk.Label(f, text='Código:').grid(row=2, column=0, sticky='w')
-        e2 = ttk.Entry(f, width=40, show='•'); e2.grid(row=2, column=1, pady=3); e2.insert(0, self.cfg.get('token', ''))
-        msg = ttk.Label(f, text='', foreground='#c0392b', wraplength=360, justify='left'); msg.grid(row=3, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        d = ctk.CTkToplevel(self.root); d.title('Conectar ao Zima Video'); d.transient(self.root); d.resizable(False, False)
+        d.configure(fg_color=BG)
+        d.after(250, lambda: self.set_window_icon(d))
+        f = ctk.CTkFrame(d, fg_color='transparent'); f.pack(padx=24, pady=22)
+        top = ctk.CTkFrame(f, fg_color='transparent'); top.pack(fill='x', pady=(0, 14))
+        self.badge(top, 'server', BLUE, 40).pack(side='left', padx=(0, 12))
+        tt = ctk.CTkFrame(top, fg_color='transparent'); tt.pack(side='left')
+        self.label(tt, 'Conectar ao Zima Video', 18, 'bold').pack(anchor='w')
+        self.label(tt, 'No app: menu ⋮ → Reconhecimento facial → “Conectar ajudante”\nmostra o endereço e gera o código.', 12, color=MUTED).pack(anchor='w')
+        self.label(f, 'Endereço', 12, 'bold').pack(fill='x')
+        e1 = ctk.CTkEntry(f, width=380, height=36, corner_radius=8, fg_color=CARD2, border_color=BORDER, text_color=TEXT, font=self.font(13))
+        e1.pack(fill='x', pady=(2, 10)); e1.insert(0, self.cfg.get('server', 'http://'))
+        self.label(f, 'Código', 12, 'bold').pack(fill='x')
+        e2 = ctk.CTkEntry(f, width=380, height=36, corner_radius=8, fg_color=CARD2, border_color=BORDER, text_color=TEXT, font=self.font(13), show='•')
+        e2.pack(fill='x', pady=(2, 6)); e2.insert(0, self.cfg.get('token', ''))
+        msg = self.label(f, '', 12, color=RED, wraplength=380); msg.pack(fill='x', pady=(4, 0))
 
         def ok():
-            msg.configure(text='Testando…', foreground='#666'); d.update_idletasks()
+            msg.configure(text='Testando…', text_color=MUTED); d.update_idletasks()
             try:
                 name = zw.check_connection(self.cfg, e1.get(), e2.get())
             except Exception as ex:
-                msg.configure(text=f'Não consegui conectar: {ex}', foreground='#c0392b'); return
+                msg.configure(text=f'Não consegui conectar: {ex}', text_color=RED); return
             d.destroy()
+            if name:
+                self.cfg['pc_name'] = name; self.save()
             self.add_log(time.strftime('%H:%M:%S ') + f'Conectado. Este PC aparece no app como “{name}”.')
             self.start_helper()
 
-        b = ttk.Frame(f); b.grid(row=4, column=0, columnspan=2, sticky='e', pady=(10, 0))
-        ttk.Button(b, text='Conectar', command=ok).pack(side='right')
-        ttk.Button(b, text='Cancelar', command=d.destroy).pack(side='right', padx=6)
+        b = ctk.CTkFrame(f, fg_color='transparent'); b.pack(fill='x', pady=(14, 0))
+        self.button(b, 'Conectar', ok, primary=True, width=120).pack(side='right')
+        self.button(b, 'Cancelar', d.destroy, width=100).pack(side='right', padx=8)
         d.bind('<Return>', lambda e: ok())
-        e1.focus_set() if first else e2.focus_set()
-        d.grab_set()
+        d.after(150, lambda: (e1 if first else e2).focus_set())
+        d.after(200, lambda: d.winfo_exists() and d.grab_set())
 
-    # ---------------- bandeja (perto do relógio)
+    # ================================================================ bandeja (perto do relógio)
     def start_tray(self):
         try:
             import pystray
         except Exception:
-            return
-        if make_icon() is None:
             return
 
         def level_item(k):
@@ -677,7 +1360,7 @@ class App:
             pystray.MenuItem('Sair', lambda i, it: self.q.put(('cmd', 'quit'))),
         )
         try:
-            self.tray = pystray.Icon('zima_ajudante', make_icon(64), APP, menu)
+            self.tray = pystray.Icon('zima_ajudante', icone.make_icon(64, 'working'), APP, menu)
             self.tray.run_detached()
         except Exception:
             self.tray = None
@@ -688,17 +1371,21 @@ class App:
         s = self.state.get('state')
         st = 'offline' if s in ('offline', 'error') else 'paused' if (self.helper and self.helper.level == 'pausado') else 'working'
         lvl = LEVEL_NAMES.get(self.last_level or '', '')
-        title = f'{APP}\n{self.lbl_state.cget("text")} · {lvl}'
+        title = f'{APP}\n{self.side_state.cget("text")} · {lvl}'
         try:
             if st != self.icon_state:
-                self.icon_state = st; self.tray.icon = make_icon(64, st)
+                self.icon_state = st; self.tray.icon = icone.make_icon(64, st)
             self.tray.title = title[:120]
         except Exception:
             pass
 
     def choose_level(self, k):
-        if k == 'auto': self.mode.set('auto')
-        else: self.mode.set('fixo'); self.scale.set(zw.LEVEL_ORDER.index(k))
+        self._loading = True
+        if k == 'auto':
+            self.mode_seg.set('Automático (recomendado)')
+        else:
+            self.mode_seg.set('Fixo'); self.fixed_seg.set(LEVEL_NAMES[k])
+        self._loading = False
         self.manual_pause = False
         self.on_form()
 
@@ -708,8 +1395,8 @@ class App:
     def on_close(self):
         if self.tray and self.cfg.get('close_to_tray'):
             self.root.withdraw()
-            if not self.cfg.get('_told_tray'):
-                self.cfg['_told_tray'] = True
+            if not self.cfg.get('told_tray'):
+                self.cfg['told_tray'] = True; self.save()
                 try: self.tray.notify('Continuo trabalhando aqui na bandeja. Clique no ícone para abrir.', APP)
                 except Exception: pass
             return
@@ -717,7 +1404,7 @@ class App:
 
     def quit(self):
         if self.helper: self.helper.stop()
-        if getattr(self, 'comp', None): self.comp.stop()
+        if self.comp: self.comp.stop()
         if self.tray:
             try: self.tray.stop()
             except Exception: pass
@@ -753,7 +1440,10 @@ def main():
     holder = []
     if single_instance(holder) is None:
         return
-    root = tk.Tk()
+    set_app_id()   # antes de abrir a janela: a barra de tarefas usa o ícone do ajudante, não o do Python
+    try: icone.ensure_ico()
+    except Exception: pass
+    root = ctk.CTk()
     app = App(root, start_hidden='--bandeja' in sys.argv)
     holder.append(app)
     root.mainloop()

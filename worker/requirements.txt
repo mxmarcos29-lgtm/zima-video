@@ -7,3 +7,4 @@ onnxruntime; sys_platform != "win32"
 pillow
 pystray
 psutil
+customtkinter==5.2.2

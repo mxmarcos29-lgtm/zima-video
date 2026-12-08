@@ -28,11 +28,13 @@ if not exist ".venv\Scripts\python.exe" (
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :erro
 
-rem --- atalhos na area de trabalho e no menu Iniciar
+rem --- icone do ajudante (zima.ico) e atalhos na area de trabalho e no menu Iniciar
+".venv\Scripts\python.exe" icone.py
 set "ALVO=%~dp0.venv\Scripts\pythonw.exe"
 set "APPF=%~dp0ajudante.pyw"
 set "DIRF=%~dp0"
-powershell -NoProfile -Command "foreach($p in @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'))){ $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $p 'Zima Video Ajudante.lnk')); $s.TargetPath=$env:ALVO; $s.Arguments='\"' + $env:APPF + '\"'; $s.WorkingDirectory=$env:DIRF; $s.Description='Zima Video Ajudante'; $s.Save() }"
+set "ICOF=%~dp0zima.ico"
+powershell -NoProfile -Command "foreach($p in @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'))){ $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $p 'Zima Video Ajudante.lnk')); $s.TargetPath=$env:ALVO; $s.Arguments='\"' + $env:APPF + '\"'; $s.WorkingDirectory=$env:DIRF; $s.Description='Zima Video Ajudante'; if (Test-Path $env:ICOF) { $s.IconLocation=$env:ICOF + ',0' }; $s.Save() }"
 
 echo.
 echo Instalacao concluida! Abrindo o ajudante...

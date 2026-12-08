@@ -5,3 +5,4 @@ worker/.venv/
 worker/config.json
 worker/__pycache__/
 worker/historico.json
+worker/zima.ico
