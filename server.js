@@ -185,7 +185,7 @@ async function listDir(rel) {
     if (listCache.size > 300) listCache.delete(listCache.keys().next().value);
   }
   // tags e visualizações mudam sem mexer na pasta: sempre atuais
-  return { path: relOf(abs), entries: entries.map((e) => { const r = relOf(path.join(abs, e.name)); return { ...e, tags: tagsOf(r), views: viewsOf(r) }; }) };
+  return { path: relOf(abs), entries: entries.map((e) => { const r = relOf(path.join(abs, e.name)); return { ...e, tags: tagsOf(r), labels: labelsOf(r), views: viewsOf(r) }; }) };
 }
 async function readEntries(abs, st) {
   // pasta alterada depois da última indexação → reindexa em segundo plano
@@ -274,7 +274,7 @@ async function search(q, scope, mediaOnly) {
   const top = results.slice(0, 300);
   const withStat = await Promise.all(top.map(async (it) => {
     const s = await statSafe(path.join(ROOT, it.p));
-    return { path: it.p, name: path.posix.basename(it.p), type: it.t, size: s && !it.d ? s.size : 0, mtime: s ? s.mtimeMs : 0, tags: tagsOf(it.p), views: viewsOf(it.p) };
+    return { path: it.p, name: path.posix.basename(it.p), type: it.t, size: s && !it.d ? s.size : 0, mtime: s ? s.mtimeMs : 0, tags: tagsOf(it.p), labels: labelsOf(it.p), views: viewsOf(it.p) };
   }));
   return { results: withStat, total, indexedAt: indexBuiltAt };
 }
@@ -865,7 +865,7 @@ async function listFavorites() {
     const st = await statSafe(path.join(ROOT, f.path));
     const dir = st ? st.isDirectory() : f.type === 'dir';
     return { path: f.path, name: path.posix.basename(f.path) || 'Início', type: dir ? 'dir' : typeOf(f.path),
-      size: st && !dir ? st.size : 0, mtime: st ? st.mtimeMs : 0, added: f.added, missing: !st, tags: tagsOf(f.path), views: viewsOf(f.path) };
+      size: st && !dir ? st.size : 0, mtime: st ? st.mtimeMs : 0, added: f.added, missing: !st, tags: tagsOf(f.path), labels: labelsOf(f.path), views: viewsOf(f.path) };
   }));
   return { items };
 }
@@ -913,6 +913,23 @@ async function loadTags() {
 }
 const saveTags = () => { tagVer++; return saveJSON(TAG_FILE, tagDb); };
 const tagsOf = (rel) => (tagDb && tagDb.items[rel]) || undefined;
+// Dois sistemas com o mesmo formato: "Pessoas" (tags.json — o sistema original, usado pelo reconhecimento de
+// rostos e pelos nomes dos arquivos) e "Tags" (labels.json — assuntos livres: viagem, show, aniversário...)
+const LABEL_FILE = path.join(DATA_DIR, 'labels.json');
+let labelDb = null;
+async function loadLabels() {
+  if (!labelDb) {
+    labelDb = await loadJSON(LABEL_FILE, null);
+    if (!labelDb || typeof labelDb !== 'object') labelDb = {};
+    labelDb.tags = labelDb.tags || {}; labelDb.items = labelDb.items || {};
+  }
+  return labelDb;
+}
+const saveLabels = () => saveJSON(LABEL_FILE, labelDb);
+const labelsOf = (rel) => (labelDb && labelDb.items[rel]) || undefined;
+const setKind = (k) => (k === 'labels' ? 'labels' : 'people');
+const tagSet = (kind) => (kind === 'labels' ? loadLabels() : loadTags());
+const saveSet = (kind) => (kind === 'labels' ? saveLabels() : saveTags());
 const ptCollator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
 const ptSort = (a, b) => ptCollator.compare(a, b);
 function cleanTagName(n) {
@@ -939,8 +956,8 @@ function lev1(a, b) { // distância de edição <= 1?
 }
 // grupos de tags que parecem ser a mesma: nome igual sem acento/pontuação, palavras trocadas de ordem,
 // apelido de outra tag, ou um erro de digitação (1 letra) em nomes longos
-async function similarTags() {
-  const db = await loadTags();
+async function similarTags(kind = 'people') {
+  const db = await tagSet(kind);
   const names = Object.keys(db.tags);
   const count = {};
   for (const list of Object.values(db.items)) for (const t of list) count[t] = (count[t] || 0) + 1;
@@ -967,8 +984,8 @@ async function similarTags() {
   };
 }
 // juntar tags: os itens de "from" passam a ter "into"; os nomes antigos viram apelidos de "into"
-async function mergeTags({ from, into }) {
-  const db = await loadTags();
+async function mergeTags({ from, into }, kind = 'people') {
+  const db = await tagSet(kind);
   into = cleanTagName(into);
   if (!db.tags[into]) throw new HttpError(404, 'Tag de destino não encontrada');
   const src = [...new Set((from || []).map(cleanTagName))].filter((f) => f !== into && db.tags[f]);
@@ -983,23 +1000,41 @@ async function mergeTags({ from, into }) {
       if (!list.includes(f)) continue;
       db.items[k] = [...new Set(list.map((t) => (t === f ? into : t)))].sort(ptSort);
     }
+    if (v.fav) dst.fav = true;
     delete db.tags[f];
-    await peopleTagRenamed(f, into);
+    if (kind === 'people') await peopleTagRenamed(f, into);
   }
   if (aliases.size) dst.aliases = [...aliases].slice(0, 30);
-  await saveTags();
-  return { ok: true, merged: src.length, into, ...(await listTags()) };
+  await saveSet(kind);
+  return { ok: true, merged: src.length, into, ...(await listTags(kind)) };
 }
-async function listTags() {
-  const db = await loadTags();
+async function listTags(kind = 'people') {
+  const db = await tagSet(kind);
   const count = {};
   for (const list of Object.values(db.items)) for (const t of list) count[t] = (count[t] || 0) + 1;
-  const tags = Object.entries(db.tags).map(([name, v]) => ({ name, color: v.color, count: count[name] || 0, person: !!v.person, aliases: v.aliases || [] }))
+  const faces = kind === 'people' ? personFaces(db) : {};
+  const tags = Object.entries(db.tags).map(([name, v]) => ({ name, color: v.color, count: count[name] || 0, person: !!v.person, aliases: v.aliases || [],
+    ...(v.fav ? { fav: true } : {}), ...(faces[name] ? { face: faces[name] } : {}) }))
     .sort((a, b) => ptSort(a.name, b.name));
-  return { tags };
+  return { kind, tags };
 }
-async function assignTags({ paths, add = [], remove = [] }) {
-  const db = await loadTags();
+// foto de cada pessoa: a escolhida pelo usuário, senão o rosto de referência de melhor qualidade,
+// senão o melhor rosto que o reconhecimento já ligou a ela
+function personFaces(db) {
+  const q = (id) => { const f = faceById.get(id); return f ? (f.face.q != null ? f.face.q : 0.6) : -1; };
+  const auto = {};
+  for (const [id, t] of Object.entries(peopleDb.auto || {})) if (faceById.has(id) && q(id) > q(auto[t] || '')) auto[t] = id;
+  const out = {};
+  for (const [t, v] of Object.entries(db.tags)) {
+    if (v.avatar && faceById.has(v.avatar)) { out[t] = v.avatar; continue; }
+    let best = null;
+    for (const id of peopleDb.refs[t] || []) if (faceById.has(id) && (!best || q(id) > q(best))) best = id;
+    if (best || auto[t]) out[t] = best || auto[t];
+  }
+  return out;
+}
+async function assignTags({ paths, add = [], remove = [] }, kind = 'people') {
+  const db = await tagSet(kind);
   if (!Array.isArray(paths) || !paths.length) throw new HttpError(400, 'Nenhum item selecionado');
   add = add.map((t) => findTag(db, cleanTagName(t)) || cleanTagName(t)); remove = remove.map(cleanTagName);
   for (const t of add) if (!db.tags[t]) db.tags[t] = { color: TAG_COLORS[Object.keys(db.tags).length % TAG_COLORS.length] };
@@ -1010,18 +1045,20 @@ async function assignTags({ paths, add = [], remove = [] }) {
     add.forEach((t) => set.add(t)); remove.forEach((t) => set.delete(t));
     if (set.size) db.items[rel] = [...set].sort(ptSort); else delete db.items[rel];
   }
-  await saveTags();
-  return listTags();
+  await saveSet(kind);
+  return listTags(kind);
 }
-async function editTag({ name, newName, color, remove, person, aliases }) {
-  const db = await loadTags();
+async function editTag({ name, newName, color, remove, person, aliases, fav, avatar }, kind = 'people') {
+  const db = await tagSet(kind);
   name = cleanTagName(name);
   if (!db.tags[name]) throw new HttpError(404, 'Tag não encontrada');
   if (remove) {
     delete db.tags[name];
     for (const [k, list] of Object.entries(db.items)) { const l = list.filter((t) => t !== name); if (l.length) db.items[k] = l; else delete db.items[k]; }
-    await peopleTagRenamed(name, null);
+    if (kind === 'people') await peopleTagRenamed(name, null);
   } else {
+    if (fav != null) { if (fav) db.tags[name].fav = true; else delete db.tags[name].fav; }
+    if (avatar !== undefined) { if (avatar && faceById.has(String(avatar))) db.tags[name].avatar = String(avatar); else delete db.tags[name].avatar; }
     if (color && /^#[0-9a-f]{6}$/i.test(color)) db.tags[name].color = color;
     // pessoa: usada na detecção pelo nome dos arquivos e pelo rosto; apelidos = outras formas do nome
     if (person != null) db.tags[name].person = !!person;
@@ -1031,11 +1068,35 @@ async function editTag({ name, newName, color, remove, person, aliases }) {
       if (db.tags[nn]) throw new HttpError(409, `Já existe a tag “${nn}”: use “Juntar com outra tag”`);
       db.tags[nn] = db.tags[name]; delete db.tags[name];
       for (const [k, list] of Object.entries(db.items)) db.items[k] = [...new Set(list.map((t) => (t === name ? nn : t)))].sort(ptSort);
-      await peopleTagRenamed(name, nn);
+      if (kind === 'people') await peopleTagRenamed(name, nn);
     }
   }
-  await saveTags();
-  return listTags();
+  await saveSet(kind);
+  return listTags(kind);
+}
+// passa um nome de Pessoas para Tags (ou o contrário), com todos os arquivos marcados.
+// Se já existe um com o mesmo nome do outro lado, junta os dois.
+async function moveTagKind({ names, to }) {
+  to = setKind(to); const from = to === 'labels' ? 'people' : 'labels';
+  const src = await tagSet(from); const dst = await tagSet(to);
+  let n = 0;
+  for (const raw of names || []) {
+    const name = cleanTagName(raw); if (!src.tags[name]) continue;
+    const target = findTag(dst, name) || name;
+    const v = { ...src.tags[name] }; delete v.avatar;
+    if (to === 'labels') delete v.person;
+    if (!dst.tags[target]) dst.tags[target] = v;
+    for (const [k, list] of Object.entries(src.items)) {
+      if (!list.includes(name)) continue;
+      dst.items[k] = [...new Set([...(dst.items[k] || []), target])].sort(ptSort);
+      const l = list.filter((t) => t !== name); if (l.length) src.items[k] = l; else delete src.items[k];
+    }
+    delete src.tags[name];
+    if (from === 'people') await peopleTagRenamed(name, null);
+    n++;
+  }
+  await saveSet(from); await saveSet(to);
+  return { ok: true, moved: n, people: await listTags('people'), labels: await listTags('labels') };
 }
 // tira tags, rostos e visualizações que tenham ido parar em arquivos do cache (versões antigas não escondiam)
 let purgedKey = '';
@@ -1044,19 +1105,22 @@ async function purgeCacheItems() {
   const db = await loadTags(); let n = 0;
   for (const rel of Object.keys(db.items)) if (inCacheRel(rel)) { delete db.items[rel]; n++; }
   if (n) await saveTags();
+  const ldb = await loadLabels(); let nl = 0;
+  for (const rel of Object.keys(ldb.items)) if (inCacheRel(rel)) { delete ldb.items[rel]; nl++; }
+  if (nl) await saveLabels();
   let f = 0;
   for (const rel of [...faceVideos.keys()]) if (inCacheRel(rel)) { fs.rm(videoFile(rel), { force: true }, () => {}); indexFaces(rel, null); f++; }
   if (n || f) console.log(`[cache] pasta de cache dentro da biblioteca escondida (${[...cacheRels].join(', ')}): ${n} tag(s) e ${f} análise(s) de rosto removidas`);
 }
-async function itemsWithTag(tag) {
-  const db = await loadTags();
+async function itemsWithTag(tag, kind = 'people') {
+  const db = await tagSet(kind);
   const out = [];
   for (const [rel, list] of Object.entries(db.items)) {
     if (!list.includes(tag) || inCacheRel(rel)) continue;
     const st = await statSafe(path.join(ROOT, rel));
     if (!st) continue;
     const dir = st.isDirectory();
-    out.push({ path: rel, name: path.posix.basename(rel), type: dir ? 'dir' : typeOf(rel), size: dir ? 0 : st.size, mtime: st.mtimeMs, tags: list, views: viewsOf(rel) });
+    out.push({ path: rel, name: path.posix.basename(rel), type: dir ? 'dir' : typeOf(rel), size: dir ? 0 : st.size, mtime: st.mtimeMs, tags: tagsOf(rel), labels: labelsOf(rel), views: viewsOf(rel) });
   }
   out.sort((a, b) => ((b.type === 'dir') - (a.type === 'dir')) || a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
   return { items: out };
@@ -1275,6 +1339,9 @@ async function relocate(pairs) {
   const items = {};
   for (const [k, v] of Object.entries(db.items)) { const n = map(k); if (n !== null) tagChanged = true; items[n !== null ? n : k] = v; }
   db.items = items;
+  const ldb = await loadLabels(); const litems = {}; let labelChanged = false;
+  for (const [k, v] of Object.entries(ldb.items)) { const n = map(k); if (n !== null) labelChanged = true; litems[n !== null ? n : k] = v; }
+  ldb.items = litems; if (labelChanged) await saveLabels();
   const vdb = await loadViews(); const nv = {}; let viewChanged = false;
   for (const [k, v] of Object.entries(vdb)) { const n = map(k); if (n !== null) viewChanged = true; nv[n !== null ? n : k] = v; }
   if (viewChanged) { viewDb = nv; await saveViews(true); }
@@ -1288,13 +1355,15 @@ async function forget(rels) {
   const favs = await loadFavorites(); const db = await loadTags();
   const under = (p, a) => p === a || p.startsWith(a + '/');
   const vdb = await loadViews();
-  const saved = { favs: [], tags: {}, views: {} };
+  const ldb = await loadLabels();
+  const saved = { favs: [], tags: {}, labels: {}, views: {} };
   for (const a of rels) {
     for (let i = favs.length - 1; i >= 0; i--) if (under(favs[i].path, a)) { saved.favs.push(favs[i]); favs.splice(i, 1); }
     for (const k of Object.keys(db.items)) if (under(k, a)) { saved.tags[k] = db.items[k]; delete db.items[k]; }
+    for (const k of Object.keys(ldb.items)) if (under(k, a)) { saved.labels[k] = ldb.items[k]; delete ldb.items[k]; }
     for (const k of Object.keys(vdb)) if (under(k, a)) { saved.views[k] = vdb[k]; delete vdb[k]; }
   }
-  await saveFavorites(); await saveTags(); await saveViews(true);
+  await saveFavorites(); await saveTags(); await saveLabels(); await saveViews(true);
   await peopleRelocate([], rels); // rostos de itens apagados saem da análise (refazem se restaurados)
   indexBuiltAt = 0;
   return saved;
@@ -1452,6 +1521,9 @@ async function fsAction(action, body) {
             const fix = (p) => (p === t.original ? newRel : p.startsWith(t.original + '/') ? newRel + p.slice(t.original.length) : p);
             for (const f of (t.saved && t.saved.favs) || []) favs.push({ ...f, path: fix(f.path) });
             for (const [k, v] of Object.entries((t.saved && t.saved.tags) || {})) db.items[fix(k)] = v;
+            const ldb = await loadLabels();
+            for (const [k, v] of Object.entries((t.saved && t.saved.labels) || {})) ldb.items[fix(k)] = v;
+            await saveLabels();
             const vdb = await loadViews();
             for (const [k, v] of Object.entries((t.saved && t.saved.views) || {})) vdb[fix(k)] = v;
             await saveViews(true);
@@ -2928,14 +3000,25 @@ const server = http.createServer(async (req, res) => {
       case '/api/admin/password': return sendJSON(res, await adminChangePassword(req));
       case '/api/fs': { await requireAdmin(req); return sendJSON(res, await fsAction(q.get('action'), await readBody(req))); }
       case '/api/tags': {
+        // kind=labels: o sistema de Tags (assuntos); sem kind: Pessoas
+        const kind = setKind(q.get('kind'));
         if (req.method === 'POST') {
           await requireAdmin(req); const body = await readBody(req);
           const act = q.get('action');
-          return sendJSON(res, act === 'edit' ? await editTag(body) : act === 'merge' ? await mergeTags(body) : await assignTags(body));
+          if (act === 'move') return sendJSON(res, await moveTagKind(body));
+          return sendJSON(res, act === 'edit' ? await editTag(body, kind) : act === 'merge' ? await mergeTags(body, kind) : await assignTags(body, kind));
         }
-        if (q.get('similar')) { await requireAdminGet(req); return sendJSON(res, await similarTags()); }
-        if (q.get('tag')) return sendJSON(res, await itemsWithTag(q.get('tag')));
-        return sendJSON(res, await listTags());
+        if (q.get('similar')) { await requireAdminGet(req); return sendJSON(res, await similarTags(kind)); }
+        if (q.get('tag')) return sendJSON(res, await itemsWithTag(q.get('tag'), kind));
+        return sendJSON(res, await listTags(kind));
+      }
+      case '/api/avatar': {
+        // foto (rosto) de uma pessoa para listas e menus — só o rosto escolhido como foto de uma pessoa
+        const db = await loadTags(); const t = String(q.get('tag') || '');
+        if (!db.tags[t]) throw new HttpError(404, 'Pessoa não encontrada');
+        const id = personFaces({ tags: { [t]: db.tags[t] } })[t];
+        if (!id) throw new HttpError(404, 'Sem foto');
+        return await serveFile(req, res, path.join(PEOPLE_DIR, 'c', id.slice(0, 2), id + '.jpg'), { cache: true });
       }
       // ---- pessoas (administrador)
       case '/api/people/status': await requireAdminGet(req); return sendJSON(res, await peopleStatus());
@@ -3168,7 +3251,7 @@ server.listen(PORT, () => {
   console.log(`Zima Video em http://0.0.0.0:${PORT}  (mídia: ${ROOT}, cache: ${CACHE}, hwaccel: ${HWACCEL})`);
   getIndex().catch((e) => console.warn('[busca] falha ao indexar:', e.message));
   setTimeout(warmPeople, 5000); // calcula Pessoas logo depois de ligar (a primeira abertura fica rápida)
-  loadTags().catch(() => {});
+  loadTags().catch(() => {}); loadLabels().catch(() => {});
   loadViews().catch(() => {});
   adminEnabled().then((on) => console.log(on ? 'Modo administrador: ativado' : 'Modo administrador: sem senha (crie pelo menu ⋮ do app)'));
   const ro = readonlyMounts(); if (ro.length) console.log('Somente leitura:', ro.join(', '));

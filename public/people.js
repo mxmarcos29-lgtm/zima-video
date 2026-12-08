@@ -1,5 +1,5 @@
 'use strict';
-/* Zima Video — Pessoas: tags de pessoa sugeridas pelo nome dos arquivos e pelo rosto (ajudante no PC) */
+/* Zima Video — Reconhecimento facial: pessoas sugeridas pelo nome dos arquivos e pelo rosto (ajudante no PC) */
 
 const People = (() => {
   let root = null; let open = false; let tab = 'faces';
@@ -61,7 +61,7 @@ const People = (() => {
     root.innerHTML = `
       <div class="pp-bar">
         <button class="icon-btn pp-close" aria-label="Voltar">${icon('back')}</button>
-        <div class="pp-title">Pessoas</div>
+        <div class="pp-title">Reconhecimento facial</div>
         <div class="chips pp-tabs">
           <button class="chip" data-tab="faces">Por rosto</button>
           <button class="chip" data-tab="names">Pelo nome do arquivo</button>
@@ -112,7 +112,7 @@ const People = (() => {
     // as perguntas vêm primeiro: o cruzamento com as tags pode aprender rostos e mudar grupos/sugestões
     const qs0 = await api('people/questions').catch(() => ({ questions: [], learned: 0, auto: 0 }));
     const [st, cl, sg] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions')]);
-    if (qs0.learned) toast(`Aprendi ${qs0.learned} rosto(s) a partir das tags dos vídeos`);
+    if (qs0.learned) toast(`Aprendi ${qs0.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
     body.innerHTML = '';
 
@@ -137,7 +137,7 @@ const People = (() => {
     // --- perguntas do cruzamento tags x rostos
     if ((qs0.same || []).length) body.appendChild(sameSection(qs0.same));
     if (qs0.questions.length) body.appendChild(questionsSection(qs0));
-    else if (qs0.auto) body.appendChild(el('div', 'pp-note pp-learned', `${icon('check')} ${qs0.auto} rosto(s) aprendidos sozinhos a partir das tags que os vídeos já tinham.`));
+    else if (qs0.auto) body.appendChild(el('div', 'pp-note pp-learned', `${icon('check')} ${qs0.auto} rosto(s) aprendidos sozinhos a partir das pessoas que os vídeos já tinham.`));
 
     // --- sugestões por rosto
     const sug = sg.suggestions;
@@ -146,7 +146,7 @@ const People = (() => {
     if (!sug.length) s1.appendChild(el('div', 'pp-note', persons().length ? 'Nenhuma sugestão nova. Conforme o ajudante analisa mais vídeos, aparecem aqui os vídeos em que as pessoas que você nomeou foram reconhecidas.' : 'Dê nome a um grupo de rostos abaixo: depois disso, os vídeos em que essa pessoa aparece são sugeridos aqui.'));
     else {
       const all = el('button', 'btn primary pp-applyall', `Aplicar todas (${sug.length})`);
-      all.onclick = async () => { const r = await apiPost('people/apply', null, { pairs: sug.map((x) => ({ path: x.path, tag: x.tag, face: x.face })) }); Tags.apply(r); toast(`${r.applied} tag(s) aplicada(s)`); refresh(); };
+      all.onclick = async () => { const r = await apiPost('people/apply', null, { pairs: sug.map((x) => ({ path: x.path, tag: x.tag, face: x.face })) }); Tags.apply(r); toast(`${r.applied} vídeo(s) marcados`); refresh(); };
       s1.appendChild(all);
       const list = el('div', 'pp-sugs');
       for (const sgi of sug.slice(0, 200)) {
@@ -186,10 +186,9 @@ const People = (() => {
     s3.appendChild(el('h2', '', `Pessoas${ps.length ? ` <small>${ps.length}</small>` : ''}`));
     if (!ps.length) s3.appendChild(el('div', 'pp-note', 'Nenhuma pessoa ainda. Toque num grupo de rostos para dar o nome.'));
     const pl = el('div', 'pp-people');
-    for (const t of ps) {
+    for (const t of Tags.favFirst(ps)) {
       const b = el('button', 'pp-person');
-      b.innerHTML = `<span class="pp-avatar" style="--c:${t.color}"></span><span class="pp-p-n">${esc(t.name)}</span><small>${t.count} item(ns)</small>`;
-      api('people/person', { tag: t.name }).then((r) => { if (r.faces[0]) $('.pp-avatar', b).innerHTML = `<img data-crop="${r.faces[0]}" alt="">`; }).catch(() => {});
+      b.innerHTML = `<span class="pp-avatar" style="--c:${t.color}">${t.face ? `<img data-crop="${t.face}" alt="" loading="lazy">` : ''}</span><span class="pp-p-n">${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(t.name)}</span><small>${t.count} item(ns)</small>`;
       b.onclick = () => personSheet(t);
       pl.appendChild(b);
     }
@@ -207,7 +206,7 @@ const People = (() => {
       faces.innerHTML = ids12.map((id, i) => `<img data-crop="${id}" alt="" data-i="${i}" class="pp-zoomable" title="Ampliar">`).join('');
       faces.onclick = (ev) => { const im = ev.target.closest('img'); if (im) zoom(ids12, +im.dataset.i); };
       b.appendChild(faces);
-      b.appendChild(el('div', 'sheet-note', `${c.count} rosto(s) em ${c.videos} vídeo(s). Ao salvar, a tag da pessoa é aplicada nesses vídeos e os rostos viram referência para reconhecer a pessoa nos outros vídeos.`));
+      b.appendChild(el('div', 'sheet-note', `${c.count} rosto(s) em ${c.videos} vídeo(s). Ao salvar, a pessoa é marcada nesses vídeos e os rostos viram referência para reconhecer a pessoa nos outros vídeos.`));
       const f = el('form', 'login-form');
       f.innerHTML = '<input type="text" list="pp-persons" placeholder="Nome da pessoa" maxlength="40" required><datalist id="pp-persons"></datalist><button class="btn primary">Salvar</button><div class="login-err"></div>';
       $('datalist', f).innerHTML = persons().map((t) => `<option value="${esc(t.name)}">`).join('');
@@ -232,7 +231,7 @@ const People = (() => {
   function questionsSection(qd) {
     const sec = el('section', 'pp-sec pp-qs');
     sec.appendChild(el('h2', '', `Perguntas <small>${qd.total}</small>`));
-    sec.appendChild(el('div', 'pp-note', 'Cruzei as tags que os vídeos já têm (manuais ou pelo nome do arquivo) com os rostos encontrados. Onde não tive certeza, preciso da sua ajuda — cada resposta ensina e costuma resolver vários vídeos de uma vez.'));
+    sec.appendChild(el('div', 'pp-note', 'Cruzei as pessoas que os vídeos já têm (manuais ou pelo nome do arquivo) com os rostos encontrados. Onde não tive certeza, preciso da sua ajuda — cada resposta ensina e costuma resolver vários vídeos de uma vez.'));
     for (const q of qd.questions) {
       const card = el('div', 'pp-q');
       const title = q.kind === 'isperson'
@@ -351,19 +350,47 @@ const People = (() => {
     show();
   }
 
+  // escolher qual rosto é a foto da pessoa (nas listas, nos chips e na página de pessoas)
+  async function pickAvatar(name, back) {
+    let r; try { r = await api('people/person', { tag: name }); } catch (e) { toast(e.message); return; }
+    const cur = (Tags.byName[name] || {}).face;
+    Sheet.open((b) => {
+      Sheet.header(b, `Foto de ${name}`, back);
+      b.appendChild(el('div', 'sheet-note', 'Toque no rosto que deve aparecer como foto desta pessoa.'));
+      const grid = el('div', 'pp-sheet-faces');
+      for (const id of r.faces.filter((x) => !(r.bad || []).includes(x))) {
+        const im = el('button', 'pp-ref' + (id === cur ? ' pick' : ''), `<img data-crop="${id}" alt="">`);
+        im.onclick = async () => {
+          try { Tags.apply(await apiPost('tags', { action: 'edit' }, { name, avatar: id })); toast('Foto escolhida'); B.render(); if (back) back(); else Sheet.close(); } catch (e) { toast(e.message); }
+        };
+        grid.appendChild(im);
+      }
+      if (!grid.children.length) grid.appendChild(el('div', 'sheet-note', 'Nenhum rosto de referência ainda.'));
+      b.appendChild(grid);
+      if ((Tags.byName[name] || {}).face) Sheet.row(b, { ico: 'replay', label: 'Escolher sozinho (melhor rosto)', onClick: async () => {
+        try { Tags.apply(await apiPost('tags', { action: 'edit' }, { name, avatar: null })); B.render(); if (back) back(); else Sheet.close(); } catch (e) { toast(e.message); }
+      } });
+    });
+  }
+
   async function personSheet(t) {
     const r = await api('people/person', { tag: t.name });
     Sheet.open((b) => {
       Sheet.header(b, t.name);
-      Sheet.row(b, { ico: 'tag', label: 'Ver vídeos desta pessoa', onClick: () => { Sheet.close(); close(); whenHistoryIdle(() => Tags.openView(t.name)); } });
-      b.appendChild(el('div', 'sheet-note', 'Rostos usados para reconhecer esta pessoa (“auto” = aprendido pelas tags dos vídeos). Toque num rosto para ampliar; no ✕ para removê-lo se estiver errado — ele não será aprendido de novo.'));
+      Sheet.row(b, { ico: 'video', label: 'Ver vídeos desta pessoa', onClick: () => { Sheet.close(); close(); whenHistoryIdle(() => Tags.openView(t.name)); } });
+      const tt = Tags.byName[t.name] || t;
+      Sheet.row(b, { ico: 'star', label: 'Favorita', toggle: true, on: !!tt.fav, onClick: async (ev) => {
+        try { Tags.apply(await apiPost('tags', { action: 'edit' }, { name: t.name, fav: !tt.fav })); tt.fav = !tt.fav; ev.currentTarget.classList.toggle('on', !!tt.fav); refresh(); } catch (e) { toast(e.message); }
+      } });
+      if (r.faces.length) Sheet.row(b, { ico: 'person', label: 'Escolher a foto', chevron: true, onClick: () => pickAvatar(t.name, () => personSheet(t)) });
+      b.appendChild(el('div', 'sheet-note', 'Rostos usados para reconhecer esta pessoa (“auto” = aprendido pelas pessoas já marcadas nos vídeos). Toque num rosto para ampliar; no ✕ para removê-lo se estiver errado — ele não será aprendido de novo.'));
       const faces = el('div', 'pp-sheet-faces');
       for (const id of r.faces) {
         const auto = (r.auto || []).includes(id);
         const bad = (r.bad || []).includes(id);
         const im = el('button', 'pp-ref' + (auto ? ' auto' : '') + (bad ? ' bad' : ''), `<img data-crop="${id}" alt=""><span>${icon('close')}</span>${bad ? '<em class="sus">suspeito</em>' : auto ? '<em>auto</em>' : ''}`);
         if (bad) im.title = 'Destoa dos outros rostos desta pessoa — provavelmente é outra pessoa. Já não é usado para reconhecer.';
-        if (auto) im.title = 'Aprendido sozinho pelas tags dos vídeos';
+        if (auto) im.title = 'Aprendido sozinho pelas pessoas já marcadas nos vídeos';
         const i = r.faces.indexOf(id);
         im.onclick = (ev) => {
           if (!ev.target.closest('span')) { zoom(r.faces, i); return; } // tocar no rosto amplia; no ✕ remove
@@ -489,7 +516,7 @@ const People = (() => {
         upd();
         ap.onclick = async () => {
           const res = await apiPost('people/apply', null, { pairs: [...sel].map((i) => r.suggestions[i]) });
-          Tags.apply(res); toast(`${res.applied} tag(s) aplicada(s)`); run();
+          Tags.apply(res); toast(`${res.applied} arquivo(s) marcados`); run();
         };
         s1.appendChild(el('div', 'pp-note', 'O ✕ ao lado do arquivo diz que aquele nome não é a pessoa — ele não volta a ser sugerido.'));
       }
@@ -536,7 +563,7 @@ const People = (() => {
         no.onclick = async () => { await apiPost('people/name-ignore', null, { names: [n.name, ...n.variants.map((v) => v.name)] }); row.remove(); };
         const adj = el('button', 'btn', `${icon('edit')}Ajustar`); adj.title = 'Corrigir o nome (ex.: tirar uma palavra a mais)';
         adj.onclick = () => adjustSheet(n.name, () => run(), [n.name, ...n.variants.map((v) => v.name)]);
-        const lk = el('button', 'btn', `${icon('tag')}É de outra tag`); lk.title = 'Este nome pertence a uma tag que já existe';
+        const lk = el('button', 'btn', `${icon('person')}É de outra pessoa`); lk.title = 'Este nome pertence a uma pessoa que já existe';
         lk.onclick = () => linkToTag([n.name, ...n.variants.map((v) => v.name)], () => run());
         bx.append(mk, adj, lk, no); row.appendChild(bx); s2.appendChild(row);
       }
@@ -672,8 +699,8 @@ const People = (() => {
           };
           acts.appendChild(add);
         }
-        const lk = el('button', 'btn', `${icon('tag')}É de outra tag…`);
-        lk.onclick = () => linkToTag([r.name, ...pickVar], async () => { await done('Nome ligado à tag'); }, true);
+        const lk = el('button', 'btn', `${icon('person')}É de outra pessoa…`);
+        lk.onclick = () => linkToTag([r.name, ...pickVar], async () => { await done('Nome ligado à pessoa'); }, true);
         if (!r.same) {
           const mk = el('button', 'btn' + (target ? '' : ' primary'), `Criar pessoa “${esc(r.name)}”`);
           mk.onclick = async () => {
@@ -706,11 +733,11 @@ const People = (() => {
     Sheet.open((b) => {
       b.classList.add('move-sheet');
       const top = el('div', 'move-top');
-      const h = el('h3'); h.textContent = `“${names[0]}” é de qual tag?`;
+      const h = el('h3'); h.textContent = `“${names[0]}” é de qual pessoa?`;
       const sb = el('div', 'move-search');
-      sb.innerHTML = `${icon('search')}<input type="search" maxlength="40" placeholder="Buscar tag…" autocomplete="off">`;
+      sb.innerHTML = `${icon('search')}<input type="search" maxlength="40" placeholder="Buscar pessoa…" autocomplete="off">`;
       const input = $('input', sb);
-      top.append(h, sb, el('div', 'sheet-note tag-hint', `${names.length > 1 ? `“${names.map(esc).join('”, “')}” viram` : 'O nome vira'} outro nome da tag escolhida. Os arquivos com esse nome passam a aparecer em “Encontrados” para essa tag.`));
+      top.append(h, sb, el('div', 'sheet-note tag-hint', `${names.length > 1 ? `“${names.map(esc).join('”, “')}” viram` : 'O nome vira'} outro nome da pessoa escolhida. Os arquivos com esse nome passam a aparecer em “Encontrados” para essa tag.`));
       const list = el('div', 'move-list');
       const render = () => {
         list.innerHTML = '';
@@ -718,19 +745,19 @@ const People = (() => {
         const shown = Tags.list.filter((t) => !ql || Tags.key(t.name).includes(ql) || (t.aliases || []).some((a) => Tags.key(a).includes(ql)));
         for (const t of shown) {
           const r = el('button', 'row');
-          r.innerHTML = `<i class="tag-dot" style="background:${t.color}"></i><span class="lbl">${esc(t.name)}</span>${t.person ? '<span class="val">pessoa</span>' : ''}<span class="val">${t.count}</span>`;
+          r.innerHTML = `${Tags.dot(t)}<span class="lbl">${esc(t.name)}</span>${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}<span class="val">${t.count}</span>`;
           r.onclick = async () => {
             try {
               let res = null;
               for (const n of names) if (Tags.key(n) !== Tags.key(t.name)) res = await apiPost('people/alias', null, { tag: t.name, alias: n });
               if (res) Tags.apply(res);
-              if (!quiet) { Sheet.close(); toast(`“${names[0]}” ligado à tag ${t.name}`); }
+              if (!quiet) { Sheet.close(); toast(`“${names[0]}” ligado a ${t.name}`); }
               if (after) whenHistoryIdle(after);
             } catch (e) { toast(e.message); }
           };
           list.appendChild(r);
         }
-        if (!shown.length) list.appendChild(el('div', 'sheet-note', 'Nenhuma tag encontrada.'));
+        if (!shown.length) list.appendChild(el('div', 'sheet-note', 'Nenhuma pessoa encontrada.'));
       };
       input.addEventListener('input', () => { q = input.value; render(); });
       b.append(top, list); render();
@@ -792,7 +819,7 @@ const People = (() => {
   async function renderDesk(body) {
     const qd = await api('people/questions').catch(() => ({ questions: [], same: [], learned: 0, auto: 0, total: 0 }));
     const [st, cl, sg, pr] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions'), api('people/persons')]);
-    if (qd.learned) toast(`Aprendi ${qd.learned} rosto(s) a partir das tags dos vídeos`);
+    if (qd.learned) toast(`Aprendi ${qd.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
     deskData = { qd, st, cl: cl.clusters, sg: sg.suggestions, persons: pr.persons };
     if (deskView.person && !pr.persons.some((x) => x.tag === deskView.person)) deskView = 'review';
@@ -844,9 +871,12 @@ const People = (() => {
     const drawList = () => {
       list.innerHTML = '';
       const k = Tags.key(personQ);
-      for (const p of persons.filter((x) => !k || Tags.key(x.tag).includes(k))) {
+      const favOf = (x) => !!(Tags.byName[x.tag] || {}).fav;
+      const faceOf = (x) => (Tags.byName[x.tag] || {}).face || x.face;
+      const shownP = persons.filter((x) => !k || Tags.key(x.tag).includes(k)).sort((a, b) => (favOf(b) - favOf(a)) || collator.compare(a.tag, b.tag));
+      for (const p of shownP) {
         const b = el('button', 'pd-p' + (deskView.person === p.tag ? ' on' : ''));
-        b.innerHTML = `<span class="pp-avatar pd-pav" style="--c:${p.color}">${p.face ? `<img data-crop="${p.face}" alt="" loading="lazy">` : ''}</span><span class="pd-pn">${esc(p.tag)}</span>`
+        b.innerHTML = `<span class="pp-avatar pd-pav" style="--c:${p.color}">${faceOf(p) ? `<img data-crop="${faceOf(p)}" alt="" loading="lazy">` : ''}</span><span class="pd-pn">${favOf(p) ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(p.tag)}</span>`
           + `${p.sugg ? `<b class="pd-badge" title="sugestões para revisar">${p.sugg}</b>` : ''}<small>${p.count}</small>`;
         b.onclick = () => { personTab = p.sugg ? 'sugs' : 'refs'; setView({ person: p.tag }); };
         // soltar um grupo de rostos aqui = é esta pessoa
@@ -1109,13 +1139,17 @@ const People = (() => {
     const t = Tags.list.find((x) => x.name === tag) || { name: tag, color: '#888', aliases: [] };
     const r = await api('people/person', { tag });
     const head = el('div', 'pd-person-h');
-    head.innerHTML = `<span class="pp-avatar pd-big" style="--c:${t.color}">${p.face ? `<img data-crop="${p.face}" alt="">` : ''}</span>
-      <div class="pd-ph-t"><h1>${esc(tag)}</h1><div class="pp-sub">${p.count} vídeo(s) com a tag · ${r.faces.length} rosto(s) de referência${r.neg ? ` · ${r.neg} “não é”` : ''}${(t.aliases || []).length ? ` · também: ${esc(t.aliases.join(', '))}` : ''}${p.thr && p.thr > 0.43 ? ` · exigência aumentada (pessoa parecida com outras)` : ''}</div></div>`;
+    const face = t.face || p.face;
+    head.innerHTML = `<span class="pp-avatar pd-big" style="--c:${t.color}">${face ? `<img data-crop="${face}" alt="">` : ''}</span>
+      <div class="pd-ph-t"><h1>${esc(tag)}</h1><div class="pp-sub">${p.count} vídeo(s) marcados · ${r.faces.length} rosto(s) de referência${r.neg ? ` · ${r.neg} “não é”` : ''}${(t.aliases || []).length ? ` · também: ${esc(t.aliases.join(', '))}` : ''}${p.thr && p.thr > 0.43 ? ` · exigência aumentada (pessoa parecida com outras)` : ''}</div></div>`;
     const acts = el('div', 'pd-ph-a');
-    const b1 = el('button', 'btn', `${icon('tag')}Ver vídeos`); b1.onclick = () => { close(); whenHistoryIdle(() => Tags.openView(tag)); };
+    const b1 = el('button', 'btn', `${icon('video')}Ver vídeos`); b1.onclick = () => { close(); whenHistoryIdle(() => Tags.openView(tag)); };
     const b2 = el('button', 'btn', `${icon('edit')}Nome, cor e juntar`); b2.onclick = () => Tags.manage(t, null);
     const b3 = el('button', 'btn', 'Apelidos'); b3.onclick = () => aliasSheet(t);
-    acts.append(b1, b2, b3);
+    const bf = el('button', 'btn' + (t.fav ? ' on' : ''), `<svg class="fav-star"><use href="#i-${t.fav ? 'star' : 'star-o'}"/></svg>${t.fav ? 'Favorita' : 'Favoritar'}`);
+    bf.onclick = async () => { try { Tags.apply(await apiPost('tags', { action: 'edit' }, { name: tag, fav: !t.fav })); refresh(); } catch (e) { toast(e.message); } };
+    const bp = el('button', 'btn', `${icon('person')}Foto`); bp.onclick = () => pickAvatar(tag, () => { Sheet.close(); refresh(); });
+    acts.append(b1, bf, bp, b2, b3);
     const nb = (r.bad || []).length; const na = (r.auto || []).length;
     const fix = async (only, msg) => { const x = await apiPost('people/reset-auto', null, { tag, only }); toast(`${x.removed} ${msg}`); refresh(); };
     if (nb) { const b = el('button', 'btn', `Remover ${nb} suspeito(s)`); b.onclick = () => fix('bad', 'rosto(s) suspeito(s) removido(s)'); acts.appendChild(b); }
@@ -1170,10 +1204,10 @@ const People = (() => {
         c.onclick = () => P.open(it, { siblings: v.items.filter((x) => x.type === it.type) });
         g.appendChild(c);
       }
-      if (!v.items.length) g.appendChild(el('div', 'pp-note', 'Nenhum vídeo com esta tag ainda.'));
+      if (!v.items.length) g.appendChild(el('div', 'pp-note', 'Nenhum vídeo com esta pessoa ainda.'));
       main.appendChild(g);
     }
   }
 
-  return { show, close, folderRow, loadExcluded, excludedSheet, isExcluded: (p, kind) => isExcluded(p, kind), get open() { return open; } };
+  return { show, close, folderRow, loadExcluded, excludedSheet, pickAvatar, isExcluded: (p, kind) => isExcluded(p, kind), get open() { return open; } };
 })();

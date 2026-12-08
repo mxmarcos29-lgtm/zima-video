@@ -11,21 +11,39 @@ async function apiPost(path, params, body) {
   return j;
 }
 
-// ===================================================================== tags
-const Tags = {
-  list: [], colors: {}, filter: new Set(),
-  // menus de tags recolhíveis (lembra por lugar: barra lateral, início e filtro da pasta)
-  folded: store.get('tagsFolded', {}),
-  fold(where) { this.folded[where] = !this.folded[where]; store.set('tagsFolded', this.folded); },
+// ===================================================================== pessoas e tags
+// Dois sistemas iguais por dentro: "Pessoas" (o original: usado pelo reconhecimento facial e pelos nomes dos
+// arquivos) e "Tags" (assuntos livres). Cada um com sua lista, filtro, página A–Z e menus.
+function makeTagSystem(cfg) {
+  const W = cfg.w; // palavras: { one: 'pessoa', many: 'pessoas', Many: 'Pessoas' }
+  return {
+  cfg, list: [], colors: {}, byName: {}, filter: new Set(),
+  p(x) { return { ...x, ...cfg.q }; },
+  // menus recolhíveis (lembra por lugar: barra lateral, início e filtro da pasta)
+  folded: store.get(cfg.foldKey, {}),
+  fold(where) { this.folded[where] = !this.folded[where]; store.set(cfg.foldKey, this.folded); },
   foldHead(cls, where, html) {
     const h = el('button', `${cls} tags-fold${this.folded[where] ? ' folded' : ''}`, `${html}${icon('down')}`);
     h.setAttribute('aria-expanded', String(!this.folded[where]));
-    h.title = this.folded[where] ? 'Mostrar tags' : 'Recolher tags';
+    h.title = this.folded[where] ? `Mostrar ${W.many}` : `Recolher ${W.many}`;
     return h;
   },
   async load() {
-    try { const r = await api('tags'); this.apply(r); } catch { /* sem tags */ }
+    try { const r = await api('tags', this.p({})); this.apply(r); } catch { /* sem tags */ }
   },
+  // foto (rosto) da pessoa, quando há; senão a bolinha da cor
+  face(t) { return cfg.kind === 'people' && t && t.face ? `/api/avatar?${qs({ tag: t.name, f: t.face })}` : null; },
+  dot(t, cls = 'tag-dot') {
+    const f = this.face(t);
+    if (f) return `<img class="${cls} tag-av" src="${f}" alt="" loading="lazy">`;
+    // pessoa ainda sem foto: iniciais na cor dela (nos lugares grandes)
+    const big = cfg.kind === 'people' && /tp-av|tp-fav-av/.test(cls);
+    const ini = big && t ? t.name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase() : '';
+    const sym = !big && cfg.kind === 'labels' && /tp-fav-av/.test(cls) ? icon('tag') : '';
+    return `<i class="${cls}${ini || sym ? ' tag-ini' : ''}" style="background:${(t && t.color) || '#888'}">${ini ? esc(ini) : sym}</i>`;
+  },
+  // favoritas primeiro; depois em ordem alfabética
+  favFirst(arr) { return arr.slice().sort((a, b) => (!!b.fav - !!a.fav) || collator.compare(a.name, b.name)); },
   // mesmo critério do servidor: sem maiúsculas, acentos e pontuação; apelidos de pessoa contam
   key(n) { return norm(String(n || '')).replace(/[^a-z0-9]+/g, ' ').trim(); },
   match(n) {
@@ -37,32 +55,38 @@ const Tags = {
   apply(r) {
     this.list = (r.tags || []).slice().sort((a, b) => collator.compare(a.name, b.name));
     this.colors = Object.fromEntries(this.list.map((t) => [t.name, t.color]));
+    this.byName = Object.fromEntries(this.list.map((t) => [t.name, t]));
     for (const f of [...this.filter]) if (!this.colors[f]) this.filter.delete(f);
     Side.render();
     if (typeof TagIndex !== 'undefined') TagIndex.refresh();
   },
-  chip(name, extra = '') { return `<span class="tag ${extra}" style="--c:${this.colors[name] || '#888'}">${esc(name)}</span>`; },
-  chips(tags) { return tags && tags.length ? `<div class="item-tags">${this.sortNames(tags).map((t) => this.chip(t)).join('')}</div>` : ''; },
+  chip(name, extra = '') {
+    const f = this.face(this.byName[name]);
+    return `<span class="tag ${cfg.chipCls} ${extra}" style="--c:${this.colors[name] || '#888'}">${f ? `<img class="tag-av" src="${f}" alt="" loading="lazy">` : ''}${esc(name)}</span>`;
+  },
+  chipList(tags) { return tags && tags.length ? this.sortNames(tags).map((t) => this.chip(t)).join('') : ''; },
+  chips(tags) { return tags && tags.length ? `<div class="item-tags">${this.chipList(tags)}</div>` : ''; },
 
   // filtro na pasta atual: mostra só itens com alguma das tags marcadas
   applyFilter(entries) {
     if (!this.filter.size) return entries;
-    return entries.filter((e) => e.tags && e.tags.some((t) => this.filter.has(t)));
+    return entries.filter((e) => e[cfg.field] && e[cfg.field].some((t) => this.filter.has(t)));
   },
   renderFilterBar() {
-    const bar = $('#tag-filter');
+    const bar = $(cfg.filterId);
     const present = new Set();
-    for (const e of B.entries) for (const t of e.tags || []) present.add(t);
+    for (const e of B.entries) for (const t of e[cfg.field] || []) present.add(t);
     if (B.tagView || !present.size) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
     bar.classList.remove('hidden');
     bar.innerHTML = '';
     const folded = this.folded.filter;
-    const lbl = this.foldHead('tf-label', 'filter', `${icon('tag')}Tags${folded ? ` <small>${this.filter.size ? `${this.filter.size} ativa(s)` : present.size}</small>` : ''}`);
+    const lbl = this.foldHead('tf-label', 'filter', `${icon(cfg.ico)}${W.Many}${folded ? ` <small>${this.filter.size ? `${this.filter.size} ativa(s)` : present.size}</small>` : ''}`);
     lbl.onclick = () => { this.fold('filter'); this.renderFilterBar(); };
     bar.appendChild(lbl);
     for (const name of [...present].sort((a, b) => collator.compare(a, b))) {
       if (folded && !this.filter.has(name)) continue; // recolhido: só as tags em uso no filtro
-      const b = el('button', 'tag tag-btn' + (this.filter.has(name) ? ' on' : ''), esc(name));
+      const f = this.face(this.byName[name]);
+      const b = el('button', `tag tag-btn ${cfg.chipCls}` + (this.filter.has(name) ? ' on' : ''), (f ? `<img class="tag-av" src="${f}" alt="">` : '') + esc(name));
       b.style.setProperty('--c', this.colors[name] || '#888');
       b.onclick = () => { this.filter.has(name) ? this.filter.delete(name) : this.filter.add(name); B.render(); };
       bar.appendChild(b);
@@ -73,12 +97,12 @@ const Tags = {
   // visão global: todos os itens com uma tag, de qualquer pasta
   async openView(tag, push = true) {
     if (Search.open) Search.close(true);
-    if (push) history.pushState({ tag }, '', '#tag=' + encodeURIComponent(tag));
-    B.tagView = tag; B.entries = []; B.loadSeq++;
+    if (push) history.pushState({ tag, kind: cfg.kind }, '', `#${cfg.hash}=` + encodeURIComponent(tag));
+    B.tagView = tag; B.tagSys = this; B.entries = []; B.loadSeq++;
     this.renderView([]);
     try {
-      const r = await api('tags', { tag });
-      if (B.tagView !== tag) return;
+      const r = await api('tags', this.p({ tag }));
+      if (B.tagView !== tag || B.tagSys !== this) return;
       this.viewItems = r.items;
       this.renderView(r.items);
     } catch (e) { toast(e.message); }
@@ -89,51 +113,53 @@ const Tags = {
     $('#title').textContent = tag;
     const crumbs = $('#crumbs'); crumbs.innerHTML = '';
     const home = el('button', 'crumb', `${icon('home')}Início`); home.onclick = () => B.load(''); crumbs.appendChild(home);
-    const c = el('span', 'crumb current', `${icon('tag')}${esc(tag)}`); crumbs.appendChild(c);
-    ['#favorites', '#continue', '#tag-home', '#tag-filter'].forEach((s) => $(s).classList.add('hidden'));
+    const c = el('span', 'crumb current', `${this.face(this.byName[tag]) ? this.dot(this.byName[tag], 'crumb-av') : icon(cfg.ico)}${esc(tag)}`); crumbs.appendChild(c);
+    ['#favorites', '#continue', '#tag-home', '#tag-filter', '#label-home', '#label-filter'].forEach((s) => $(s).classList.add('hidden'));
     const list = $('#list');
     list.className = 'list' + (prefs.view === 'grid' ? ' grid' : '');
     list.innerHTML = '';
     renderViewFilterBar();
     for (const e of B.sorted(viewFilter(items))) list.appendChild(renderItem(e, { showPath: true }));
     $('#empty').classList.toggle('hidden', !!items.length);
-    if (!items.length) $('#empty').innerHTML = `${icon('tag')}Nenhum item com a tag “${esc(tag)}”`;
+    if (!items.length) $('#empty').innerHTML = `${icon(cfg.ico)}Nenhum item com ${W.the} “${esc(tag)}”`;
     document.title = `${tag} — Zima Video`;
     Side.render(); Admin.afterRender();
   },
   renderHome() {
-    const box = $('#tag-home');
+    const box = $(cfg.homeId);
     if (B.path || B.tagView || !this.list.some((t) => t.count)) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
-    const used = this.list.filter((x) => x.count);
-    const h = this.foldHead('tag-home-h', 'home', `Tags${this.folded.home ? ` <small>${used.length}</small>` : ''}`);
+    const used = this.favFirst(this.list.filter((x) => x.count));
+    const h = this.foldHead('tag-home-h', 'home', `${W.Many}${this.folded.home ? ` <small>${used.length}</small>` : ''}`);
     h.onclick = () => { this.fold('home'); this.renderHome(); };
     const head = el('div', 'tag-home-top');
-    const all = el('button', 'tag-all-btn', `Ver todas${icon('right')}`); all.onclick = () => TagIndex.show();
+    const all = el('button', 'tag-all-btn', `Ver todas${icon('right')}`); all.onclick = () => TagIndex.show(this);
     head.append(h, all);
     box.querySelector('h2, .tag-home-top').replaceWith(head);
-    const row = $('#tag-home-list'); row.innerHTML = '';
+    const row = $(cfg.homeListId); row.innerHTML = '';
     row.classList.toggle('hidden', !!this.folded.home);
-    for (const t of this.list.filter((x) => x.count)) {
-      const b = el('button', 'tag tag-btn', `${esc(t.name)}<small>${t.count}</small>`);
+    for (const t of used) {
+      const f = this.face(t);
+      const b = el('button', `tag tag-btn ${cfg.chipCls}${t.fav ? ' fav' : ''}`, `${f ? `<img class="tag-av" src="${f}" alt="" loading="lazy">` : ''}${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(t.name)}<small>${t.count}</small>`);
       b.style.setProperty('--c', t.color);
       b.onclick = () => this.openView(t.name);
       row.appendChild(b);
     }
   },
   sideSection(box) {
-    const used = this.list.filter((t) => t.count);
+    const used = this.favFirst(this.list.filter((t) => t.count));
     if (!used.length) return;
-    const h = this.foldHead('side-h', 'side', `Tags${this.folded.side ? ` <small>${used.length}</small>` : ''}`);
+    const h = this.foldHead('side-h', 'side', `${W.Many}${this.folded.side ? ` <small>${used.length}</small>` : ''}`);
     h.onclick = () => { this.fold('side'); Side.render(); };
     box.appendChild(h);
-    const all = el('button', 'side-link side-all', `${icon('list')}<span>Todas as tags (A–Z)</span><small>${this.list.length}</small>`);
-    all.onclick = () => TagIndex.show();
+    const all = el('button', 'side-link side-all', `${icon('list')}<span>${W.All} (A–Z)</span><small>${this.list.length}</small>`);
+    all.onclick = () => TagIndex.show(this);
     box.appendChild(all);
     for (const t of used) {
-      if (this.folded.side && B.tagView !== t.name) continue; // recolhido: mantém só a tag aberta
-      const b = el('button', 'side-link' + (B.tagView === t.name ? ' active' : ''));
-      b.innerHTML = `<i class="tag-dot" style="background:${t.color}"></i><span>${esc(t.name)}</span><small>${t.count}</small>`;
+      const on = B.tagSys === this && B.tagView === t.name;
+      if (this.folded.side && !on && !t.fav) continue; // recolhido: mantém as favoritas e a aberta
+      const b = el('button', 'side-link' + (on ? ' active' : ''));
+      b.innerHTML = `${this.dot(t)}<span>${esc(t.name)}</span>${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}<small>${t.count}</small>`;
       b.onclick = () => this.openView(t.name);
       box.appendChild(b);
     }
@@ -147,17 +173,17 @@ const Tags = {
     const paths = items.map((i) => i.path);
     let q = ''; let ui = null;
     const state = (name) => {
-      const n = items.filter((i) => (i.tags || []).includes(name)).length;
+      const n = items.filter((i) => (i[cfg.field] || []).includes(name)).length;
       return n === 0 ? 'off' : n === items.length ? 'on' : 'mixed';
     };
     const apply = async (add, remove) => {
       add = add.map((t) => this.match(t) || t); // "maria souza" usa a tag "Maria Souza" que já existe
       try {
-        const r = await apiPost('tags', null, { paths, add, remove });
+        const r = await apiPost('tags', this.p({}), { paths, add, remove });
         this.apply(r);
         for (const i of items) {
-          const set = new Set(i.tags || []); add.forEach((t) => set.add(t)); remove.forEach((t) => set.delete(t));
-          i.tags = this.sortNames([...set]);
+          const set = new Set(i[cfg.field] || []); add.forEach((t) => set.add(t)); remove.forEach((t) => set.delete(t));
+          i[cfg.field] = this.sortNames([...set]);
         }
         renderList();
       } catch (e) { toast(e.message); }
@@ -166,33 +192,33 @@ const Tags = {
     const renderList = () => {
       const box = ui.list; box.innerHTML = '';
       const ql = norm(q.trim());
-      const shown = ql ? this.list.filter((t) => norm(t.name).includes(ql)) : this.list;
+      const shown = ql ? this.list.filter((t) => norm(t.name).includes(ql)) : this.favFirst(this.list);
       const same = q.trim() ? this.match(q.trim()) : null;
       const exact = !!same;
       if (same && !shown.some((t) => t.name === same)) shown.unshift(this.list.find((t) => t.name === same));
       if (q.trim() && !exact) {
-        const c = el('button', 'row tag-create', `${icon('add')}<span class="lbl">Criar tag “${esc(q.trim())}”</span>`);
+        const c = el('button', 'row tag-create', `${icon('add')}<span class="lbl">Criar ${W.one} “${esc(q.trim())}”</span>`);
         c.onclick = () => { const v = q.trim(); q = ''; ui.input.value = ''; apply([v], []); };
         box.appendChild(c);
       }
       for (const t of shown) {
         const r = el('button', 'row tag-row ' + state(t.name));
-        r.innerHTML = `<span class="tri"></span><i class="tag-dot" style="background:${t.color}"></i><span class="lbl">${esc(t.name)}</span><span class="val">${t.count}</span>`;
+        r.innerHTML = `<span class="tri"></span>${this.dot(t)}<span class="lbl">${esc(t.name)}</span>${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}<span class="val">${t.count}</span>`;
         r.onclick = () => toggle(t.name);
         const more = el('span', 'icon-btn tag-more', icon('more'));
         more.onclick = (ev) => { ev.stopPropagation(); this.manage(t, () => this.editFor(items, done)); };
         r.appendChild(more);
         box.appendChild(r);
       }
-      if (!shown.length && !q.trim()) box.appendChild(el('div', 'sheet-note', 'Nenhuma tag ainda. Digite um nome acima para criar.'));
-      if (!shown.length && q.trim() && exact) box.appendChild(el('div', 'sheet-note', 'Nenhuma tag encontrada.'));
+      if (!shown.length && !q.trim()) box.appendChild(el('div', 'sheet-note', `Nenhuma ${W.one} ainda. Digite um nome acima para criar.`));
+      if (!shown.length && q.trim() && exact) box.appendChild(el('div', 'sheet-note', `Nenhuma ${W.one} encontrada.`));
     };
     Sheet.open((b) => {
       b.classList.add('move-sheet');
       const top = el('div', 'move-top');
-      const h = el('h3'); h.textContent = items.length > 1 ? `Tags de ${items.length} itens` : `Tags de “${items[0].name}”`;
+      const h = el('h3'); h.textContent = items.length > 1 ? `${W.Many} de ${items.length} itens` : `${W.Many} em “${items[0].name}”`;
       const sb = el('div', 'move-search');
-      sb.innerHTML = `${icon('search')}<input type="search" maxlength="40" placeholder="Buscar ou criar tag…" autocomplete="off" enterkeyhint="done">`;
+      sb.innerHTML = `${icon('search')}<input type="search" maxlength="40" placeholder="Buscar ou criar ${W.one}…" autocomplete="off" enterkeyhint="done">`;
       const input = $('input', sb);
       input.addEventListener('input', () => { q = input.value; renderList(); });
       input.addEventListener('keydown', (e) => {
@@ -203,7 +229,7 @@ const Tags = {
         if (hit) toggle(hit.name); else apply([v], []);
         q = ''; input.value = ''; renderList();
       });
-      top.append(h, sb, el('div', 'sheet-note tag-hint', 'Toque numa tag para marcar ou desmarcar em todos os itens. Enter marca a primeira encontrada ou cria uma nova.'));
+      top.append(h, sb, el('div', 'sheet-note tag-hint', `Toque numa ${W.one} para marcar ou desmarcar em todos os itens. Enter marca a primeira encontrada ou cria uma nova.`));
       const list = el('div', 'move-list');
       const bar = el('div', 'move-actions');
       const ok = el('button', 'btn primary', 'Concluído'); ok.onclick = () => { Sheet.close(); if (done) done(); };
@@ -217,11 +243,11 @@ const Tags = {
   // ---------- juntar tags
   async mergeRun(from, into, done) {
     try {
-      const r = await apiPost('tags', { action: 'merge' }, { from, into });
+      const r = await apiPost('tags', this.p({ action: 'merge' }), { from, into });
       this.apply(r);
       for (const f of from) if (this.filter.delete(f)) this.filter.add(into);
       toast(`${from.map((f) => `“${f}”`).join(', ')} juntada(s) em “${into}”`);
-      if (B.tagView && from.includes(B.tagView)) { Sheet.close(); whenHistoryIdle(() => this.openView(into, false)); return; }
+      if (B.tagView && B.tagSys === this && from.includes(B.tagView)) { Sheet.close(); whenHistoryIdle(() => this.openView(into, false)); return; }
       B.load(B.path, false);
       if (done) done(); else Sheet.close();
     } catch (e) { toast(e.message); }
@@ -229,16 +255,16 @@ const Tags = {
   // escolhe a tag que fica: as parecidas aparecem primeiro
   async mergePick(t, back) {
     let sim = [];
-    try { sim = ((await api('tags', { similar: 1 })).groups.find((g) => g.some((x) => x.name === t.name)) || []).map((x) => x.name).filter((n) => n !== t.name); } catch { /* sem sugestões */ }
+    try { sim = ((await api('tags', this.p({ similar: 1 }))).groups.find((g) => g.some((x) => x.name === t.name)) || []).map((x) => x.name).filter((n) => n !== t.name); } catch { /* sem sugestões */ }
     let q = '';
     Sheet.open((b) => {
       b.classList.add('move-sheet');
       const top = el('div', 'move-top');
       const h = el('h3'); h.textContent = `Juntar “${t.name}” com…`;
       const sb = el('div', 'move-search');
-      sb.innerHTML = `${icon('search')}<input type="search" maxlength="40" placeholder="Buscar tag…" autocomplete="off">`;
+      sb.innerHTML = `${icon('search')}<input type="search" maxlength="40" placeholder="Buscar ${W.one}…" autocomplete="off">`;
       const input = $('input', sb);
-      top.append(h, sb, el('div', 'sheet-note tag-hint', `Escolha a tag que fica. Os itens de “${t.name}” passam para ela e “${t.name}” vira um apelido dela (a busca pelo nome continua achando).`));
+      top.append(h, sb, el('div', 'sheet-note tag-hint', `Escolha ${W.the} que fica. Os itens de “${t.name}” passam para ela e “${t.name}” vira um apelido dela (a busca pelo nome continua achando).`));
       const list = el('div', 'move-list');
       const render = () => {
         list.innerHTML = '';
@@ -247,11 +273,11 @@ const Tags = {
         others.sort((a, c) => (sim.includes(c.name) - sim.includes(a.name)) || collator.compare(a.name, c.name));
         for (const x of others) {
           const r = el('button', 'row');
-          r.innerHTML = `<i class="tag-dot" style="background:${x.color}"></i><span class="lbl">${esc(x.name)}</span>${sim.includes(x.name) ? '<span class="val">parecida</span>' : ''}<span class="val">${x.count}</span>`;
+          r.innerHTML = `${this.dot(x)}<span class="lbl">${esc(x.name)}</span>${sim.includes(x.name) ? '<span class="val">parecida</span>' : ''}<span class="val">${x.count}</span>`;
           r.onclick = () => this.mergeConfirm([t.name], x.name, back);
           list.appendChild(r);
         }
-        if (!others.length) list.appendChild(el('div', 'sheet-note', 'Nenhuma outra tag.'));
+        if (!others.length) list.appendChild(el('div', 'sheet-note', `Nenhuma outra ${W.one}.`));
       };
       input.addEventListener('input', () => { q = input.value; render(); });
       if (back) { const bb = el('button', 'icon-btn', icon('back')); bb.onclick = back; top.prepend(bb); }
@@ -262,7 +288,7 @@ const Tags = {
   mergeConfirm(from, into, back) {
     const n = from.reduce((a, f) => a + ((this.list.find((x) => x.name === f) || {}).count || 0), 0);
     Sheet.open((b) => {
-      Sheet.header(b, 'Juntar tags', back);
+      Sheet.header(b, `Juntar ${W.many}`, back);
       b.appendChild(el('div', 'sheet-note', `${from.map((f) => `“${esc(f)}”`).join(', ')} (${n} item(ns)) vai(ão) para “${esc(into)}”. ${from.length > 1 ? 'Os nomes antigos viram apelidos.' : 'O nome antigo vira apelido.'}`));
       Sheet.row(b, { ico: 'check', label: `Juntar em “${into}”`, onClick: () => this.mergeRun(from, into) });
       Sheet.row(b, { ico: 'close', label: 'Cancelar', onClick: () => (back ? back() : Sheet.close()) });
@@ -271,17 +297,17 @@ const Tags = {
   // lista de grupos de tags parecidas (provavelmente duplicadas)
   async similarSheet() {
     let groups = [];
-    try { groups = (await api('tags', { similar: 1 })).groups; } catch (e) { toast(e.message); return; }
+    try { groups = (await api('tags', this.p({ similar: 1 }))).groups; } catch (e) { toast(e.message); return; }
     Sheet.open((b) => {
-      Sheet.header(b, 'Tags parecidas');
-      if (!groups.length) { b.appendChild(el('div', 'sheet-note', 'Nenhuma tag parecida. Tudo organizado!')); return; }
-      b.appendChild(el('div', 'sheet-note', 'Tags que parecem ser a mesma (maiúsculas, acentos, pontuação, palavras trocadas, apelidos ou uma letra diferente). Toque na que deve ficar para juntar as outras nela.'));
+      Sheet.header(b, `${W.Many} parecidas`);
+      if (!groups.length) { b.appendChild(el('div', 'sheet-note', `Nenhuma ${W.one} parecida. Tudo organizado!`)); return; }
+      b.appendChild(el('div', 'sheet-note', `${W.Many} que parecem ser a mesma (maiúsculas, acentos, pontuação, palavras trocadas, apelidos ou uma letra diferente). Toque na que deve ficar para juntar as outras nela.`));
       for (const g of groups) {
         const box = el('div', 'tag-sim');
         box.innerHTML = g.map((x) => `${this.chip(x.name)}<small>${x.count}</small>`).join('');
         b.appendChild(box);
         for (const x of g) {
-          Sheet.row(b, { ico: 'tag', label: `Manter “${x.name}”`, value: `juntar ${g.length - 1}`, onClick: () => this.mergeConfirm(g.filter((y) => y.name !== x.name).map((y) => y.name), x.name, () => this.similarSheet()) });
+          Sheet.row(b, { ico: cfg.ico, label: `Manter “${x.name}”`, value: `juntar ${g.length - 1}`, onClick: () => this.mergeConfirm(g.filter((y) => y.name !== x.name).map((y) => y.name), x.name, () => this.similarSheet()) });
         }
       }
     });
@@ -293,26 +319,62 @@ const Tags = {
       const pal = el('div', 'tag-palette');
       for (const c of colors) {
         const sw = el('button', 'swatch' + (c === t.color ? ' on' : '')); sw.style.background = c;
-        sw.onclick = async () => { try { this.apply(await apiPost('tags', { action: 'edit' }, { name: t.name, color: c })); t.color = c; B.render(); this.manage(t, back); } catch (e) { toast(e.message); } };
+        sw.onclick = async () => { try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, color: c })); t.color = c; B.render(); this.manage(t, back); } catch (e) { toast(e.message); } };
         pal.appendChild(sw);
       }
-      b.appendChild(pal);
-      Sheet.row(b, { ico: 'person', label: 'É uma pessoa', toggle: true, on: !!t.person, onClick: async () => {
-        try { this.apply(await apiPost('tags', { action: 'edit' }, { name: t.name, person: !t.person })); t.person = !t.person; this.manage(t, back); } catch (e) { toast(e.message); }
+      if (this.face(t)) b.appendChild(el('div', 'tag-face-big', `<img src="${this.face(t)}" alt="">`));
+      else b.appendChild(pal);
+      Sheet.row(b, { ico: 'star', label: 'Favorita', toggle: true, on: !!t.fav, onClick: async () => {
+        try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, fav: !t.fav })); t.fav = !t.fav; this.manage(t, back); } catch (e) { toast(e.message); }
       } });
-      if (t.person) Sheet.row(b, { ico: 'edit', label: 'Outras formas do nome', value: (t.aliases || []).join(', ') || 'nenhuma', onClick: () => Admin.prompt(`Outros nomes de ${t.name} (separe por vírgula)`, (t.aliases || []).join(', '), async (v) => {
-        try { const aliases = v.split(',').map((x) => x.trim()).filter(Boolean); this.apply(await apiPost('tags', { action: 'edit' }, { name: t.name, aliases })); t.aliases = aliases; } catch (e) { toast(e.message); }
+      if (cfg.kind === 'people') {
+        Sheet.row(b, { ico: 'person', label: 'Usar no reconhecimento facial', toggle: true, on: !!t.person, onClick: async () => {
+          try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, person: !t.person })); t.person = !t.person; this.manage(t, back); } catch (e) { toast(e.message); }
+        } });
+        if (t.person) Sheet.row(b, { ico: 'edit', label: 'Outras formas do nome', value: (t.aliases || []).join(', ') || 'nenhuma', onClick: () => Admin.prompt(`Outros nomes de ${t.name} (separe por vírgula)`, (t.aliases || []).join(', '), async (v) => {
+          try { const aliases = v.split(',').map((x) => x.trim()).filter(Boolean); this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, aliases })); t.aliases = aliases; } catch (e) { toast(e.message); }
+        }) });
+        if (this.face(t) && typeof People !== 'undefined') Sheet.row(b, { ico: 'person', label: 'Escolher a foto', chevron: true, onClick: () => People.pickAvatar(t.name, () => this.manage(this.byName[t.name] || t, back)) });
+      }
+      Sheet.row(b, { ico: cfg.ico, label: `Juntar com outra ${W.one}…`, chevron: true, onClick: () => this.mergePick(t, () => this.manage(t, back)) });
+      Sheet.row(b, { ico: 'edit', label: `Renomear ${W.one}`, onClick: () => Admin.prompt(`Renomear ${W.one}`, t.name, async (v) => {
+        try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, newName: v })); B.load(B.path, false); if (back) back(); } catch (e) { toast(e.message); }
       }) });
-      Sheet.row(b, { ico: 'tag', label: 'Juntar com outra tag…', chevron: true, onClick: () => this.mergePick(t, () => this.manage(t, back)) });
-      Sheet.row(b, { ico: 'edit', label: 'Renomear tag', onClick: () => Admin.prompt('Renomear tag', t.name, async (v) => {
-        try { this.apply(await apiPost('tags', { action: 'edit' }, { name: t.name, newName: v })); B.load(B.path, false); if (back) back(); } catch (e) { toast(e.message); }
-      }) });
-      Sheet.row(b, { ico: 'delete', label: 'Excluir tag (os arquivos não são apagados)', onClick: async () => {
-        try { this.apply(await apiPost('tags', { action: 'edit' }, { name: t.name, remove: true })); B.load(B.path, false); if (back) back(); else Sheet.close(); } catch (e) { toast(e.message); }
+      const other = cfg.kind === 'people' ? Labels : Tags;
+      Sheet.row(b, { ico: other.cfg.ico, label: cfg.kind === 'people' ? 'Não é pessoa: mover para Tags' : 'É uma pessoa: mover para Pessoas', onClick: () => this.moveTo([t.name], () => (back ? back() : Sheet.close())) });
+      Sheet.row(b, { ico: 'delete', label: `Excluir ${W.one} (os arquivos não são apagados)`, onClick: async () => {
+        try { this.apply(await apiPost('tags', this.p({ action: 'edit' }), { name: t.name, remove: true })); B.load(B.path, false); if (back) back(); else Sheet.close(); } catch (e) { toast(e.message); }
       } });
     });
   },
-};
+  // passa nomes deste sistema para o outro (Pessoas ↔ Tags), com os arquivos marcados
+  async moveTo(names, done) {
+    const other = cfg.kind === 'people' ? Labels : Tags;
+    try {
+      const r = await apiPost('tags', { action: 'move' }, { names, to: other.cfg.kind });
+      Tags.apply(r.people); Labels.apply(r.labels);
+      toast(names.length > 1 ? `${r.moved} movida(s) para ${other.cfg.w.Many}` : `“${names[0]}” agora está em ${other.cfg.w.Many}`);
+      if (B.tagView && B.tagSys === this && names.includes(B.tagView)) { Sheet.close(); whenHistoryIdle(() => other.openView(B.tagView, false)); return; }
+      B.load(B.path, false);
+      if (done) done();
+    } catch (e) { toast(e.message); }
+  },
+  };
+}
+const Tags = makeTagSystem({ kind: 'people', field: 'tags', q: {}, hash: 'tag', ico: 'person', chipCls: 'tag-person', foldKey: 'tagsFolded',
+  filterId: '#tag-filter', homeId: '#tag-home', homeListId: '#tag-home-list',
+  w: { one: 'pessoa', many: 'pessoas', Many: 'Pessoas', the: 'a pessoa', All: 'Todas as pessoas' } });
+const Labels = makeTagSystem({ kind: 'labels', field: 'labels', q: { kind: 'labels' }, hash: 'label', ico: 'tag', chipCls: 'tag-label', foldKey: 'labelsFolded',
+  filterId: '#label-filter', homeId: '#label-home', homeListId: '#label-home-list',
+  w: { one: 'tag', many: 'tags', Many: 'Tags', the: 'a tag', All: 'Todas as tags' } });
+const tagSysOf = (kind) => (kind === 'labels' ? Labels : Tags);
+// as duas listas de chips de um item (pessoas e tags) numa linha só
+function itemChips(e) {
+  const h = Tags.chipList(e.tags) + Labels.chipList(e.labels);
+  return h ? `<div class="item-tags">${h}</div>` : '';
+}
+
+
 
 // ===================================================================== modo administrador
 const Admin = {
@@ -473,7 +535,7 @@ const Admin = {
     $('#sel-all').textContent = this.allSelected() ? 'Limpar' : 'Selecionar tudo';
     $('#sel-rename').disabled = !n;
     $('#sel-rename').title = n > 1 ? 'Renomear em lote' : 'Renomear (F2)';
-    for (const id of ['#sel-move', '#sel-delete', '#sel-tags']) $(id).disabled = !n;
+    for (const id of ['#sel-move', '#sel-delete', '#sel-tags', '#sel-labels']) $(id).disabled = !n;
     $('#sel-compress').disabled = ![...this.sel.values()].some((e) => e.type === 'video' || e.type === 'dir');
   },
 
@@ -484,9 +546,9 @@ const Admin = {
       if (r.moved) this.migrate(r.moved);
       if (r.errors && r.errors.length) toast(r.errors.slice(0, 2).join(' · '), null, null, 6000);
       else if (okMsg) toast(okMsg);
-      await Promise.all([Fav.load(), Tags.load()]);
+      await Promise.all([Fav.load(), Tags.load(), Labels.load()]);
       Side.init();
-      if (B.tagView) Tags.openView(B.tagView, false); else B.load(B.path, false);
+      if (B.tagView) B.tagSys.openView(B.tagView, false); else B.load(B.path, false);
       return r;
     } catch (e) { toast(e.message, null, null, 5000); throw e; }
   },
@@ -821,8 +883,9 @@ const Admin = {
     this.readonlyNote(b);
     Sheet.row(b, { ico: 'check', label: 'Selecionar itens', onClick: () => { Sheet.close(); this.enter(); this.updateBar(); } });
     Sheet.row(b, { ico: 'check', label: 'Selecionar tudo desta pasta', onClick: () => { Sheet.close(); this.enter(); this.setSel(this.items(), true); } });
-    Sheet.row(b, { ico: 'tag', label: 'Tags parecidas (juntar duplicadas)', chevron: true, onClick: () => Tags.similarSheet() });
-    Sheet.row(b, { ico: 'person', label: 'Pessoas (reconhecer pelo nome e pelo rosto)', chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => People.show()); } });
+    Sheet.row(b, { ico: 'person', label: 'Reconhecimento facial (rostos e nomes dos arquivos)', chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => People.show()); } });
+    Sheet.row(b, { ico: 'person', label: 'Pessoas parecidas (juntar duplicadas)', chevron: true, onClick: () => Tags.similarSheet() });
+    if (Labels.list.length) Sheet.row(b, { ico: 'tag', label: 'Tags parecidas (juntar duplicadas)', chevron: true, onClick: () => Labels.similarSheet() });
     if (!B.tagView) Sheet.row(b, { ico: 'add', label: 'Nova pasta aqui', onClick: () => this.newFolder() });
     Sheet.row(b, { ico: 'compress', label: 'Compressor (deixar vídeos menores)', chevron: true, onClick: () => Compress.status() });
     Sheet.row(b, { ico: 'delete', label: 'Lixeira', onClick: () => this.trash() });
@@ -831,7 +894,8 @@ const Admin = {
   },
   itemRows(b, e) {
     if (!this.logged) return;
-    Sheet.row(b, { ico: 'tag', label: 'Tags…', value: e.tags && e.tags.length ? e.tags.join(', ') : null, onClick: () => Tags.editFor([e], () => B.render()) });
+    Sheet.row(b, { ico: 'person', label: 'Pessoas…', value: e.tags && e.tags.length ? e.tags.join(', ') : null, onClick: () => Tags.editFor([e], () => B.render()) });
+    Sheet.row(b, { ico: 'tag', label: 'Tags…', value: e.labels && e.labels.length ? e.labels.join(', ') : null, onClick: () => Labels.editFor([e], () => B.render()) });
     Sheet.row(b, { ico: 'edit', label: 'Renomear', onClick: () => this.rename(e) });
     Sheet.row(b, { ico: 'move', label: 'Mover para…', onClick: () => this.move([e]) });
     Sheet.row(b, { ico: 'delete', label: 'Excluir', onClick: () => this.remove([e]) });
@@ -921,6 +985,7 @@ const typeOfName = (n) => {
 $('#sel-close').onclick = () => Admin.exitSelect();
 $('#sel-all').onclick = () => Admin.selectAll();
 $('#sel-tags').onclick = () => Tags.editFor([...Admin.sel.values()], () => { Admin.exitSelect(); B.load(B.path, false); });
+$('#sel-labels').onclick = () => Labels.editFor([...Admin.sel.values()], () => { Admin.exitSelect(); B.load(B.path, false); });
 $('#sel-move').onclick = () => Admin.move([...Admin.sel.values()]);
 $('#sel-rename').onclick = () => {
   const list = [...Admin.sel.values()];
@@ -936,4 +1001,4 @@ document.addEventListener('keydown', (e) => {
   else if ((e.ctrlKey || e.metaKey) && e.key === 'a') { Admin.selectAll(); e.preventDefault(); }
 });
 
-Promise.all([Admin.status(), Tags.load()]).then(() => { if (B.tagView) Tags.renderView(); else if (B.loaded) B.render(); });
+Promise.all([Admin.status(), Tags.load(), Labels.load()]).then(() => { if (B.tagView) B.tagSys.renderView(); else if (B.loaded) B.render(); });

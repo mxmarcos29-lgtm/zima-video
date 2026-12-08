@@ -133,12 +133,14 @@ addEventListener('popstate', (e) => {
   if (pendingBacks > 0) pendingBacks--;
   if (layers.length) { const l = layers.pop(); l.close(); return; }
   const st = e.state || {};
-  if (st.tag || (!st.dir && tagFromHash())) { Tags.openView(st.tag || tagFromHash(), false); return; }
+  const th = tagFromHash();
+  if (st.tag || (!st.dir && th)) { const sys = st.tag ? tagSysOf(st.kind) : th.sys; sys.openView(st.tag || th.name, false); return; }
   B.load(st.dir != null ? st.dir : pathFromHash(), false);
 });
+// #tag=Nome (Pessoas) ou #label=Nome (Tags)
 function tagFromHash() {
-  const m = /^#tag=(.*)$/.exec(location.hash);
-  try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; }
+  const m = /^#(tag|label)=(.*)$/.exec(location.hash);
+  try { return m ? { sys: m[1] === 'label' ? Labels : Tags, name: decodeURIComponent(m[2]) } : null; } catch { return null; }
 }
 function pathFromHash() {
   if (tagFromHash() != null) return '';
@@ -222,6 +224,7 @@ const Side = {
       }
     }
     Tags.sideSection(box);
+    Labels.sideSection(box);
     if (this.roots.length) {
       box.appendChild(el('div', 'side-h', 'Pastas'));
       for (const r of this.roots) {
@@ -270,8 +273,8 @@ const B = {
   async load(p, push = true) {
     p = (p || '').replace(/^\/+|\/+$/g, '');
     const seq = ++this.loadSeq;
-    if (p !== this.path || this.tagView) Tags.filter.clear();
-    const fromTag = !!this.tagView; this.tagView = null;
+    if (p !== this.path || this.tagView) { Tags.filter.clear(); Labels.filter.clear(); }
+    const fromTag = !!this.tagView; this.tagView = null; this.tagSys = null;
     if (push && (p !== this.path || fromTag)) history.pushState({ dir: p }, '', '#/' + encodeURIComponent(p).replace(/%2F/g, '/'));
     this.path = p;
     this.renderChrome();
@@ -362,13 +365,13 @@ const B = {
 
   visible() {
     const media = new Set(['dir', 'video', 'audio', 'image']);
-    return this.sorted(viewFilter(Tags.applyFilter(this.entries.filter((e) => !prefs.mediaOnly || media.has(e.type)))));
+    return this.sorted(viewFilter(Labels.applyFilter(Tags.applyFilter(this.entries.filter((e) => !prefs.mediaOnly || media.has(e.type))))));
   },
 
   render() {
     renderViewFilterBar();
-    if (this.tagView) return Tags.renderView();
-    Tags.renderFilterBar(); Tags.renderHome();
+    if (this.tagView) return this.tagSys.renderView();
+    Tags.renderFilterBar(); Tags.renderHome(); Labels.renderFilterBar(); Labels.renderHome();
     const list = $('#list');
     list.className = 'list' + (prefs.view === 'grid' ? ' grid' : '');
     list.innerHTML = '';
@@ -491,7 +494,7 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
   if (highlight) name = highlightTerms(name, highlight);
   if (Fav.has(e.path)) name = `<svg class="fav-star"><use href="#i-star"/></svg>` + name;
   li._entry = e;
-  li.innerHTML = `<span class="sel-box">${icon('check')}</span>${thumb}<div class="item-body"><div class="item-name">${name}</div>` + Tags.chips(e.tags) +
+  li.innerHTML = `<span class="sel-box">${icon('check')}</span>${thumb}<div class="item-body"><div class="item-name">${name}</div>` + itemChips(e) +
     (showPath ? `<div class="item-path">&lrm;${esc(dirname(e.path) || 'Início')}&lrm;</div>` : '') +
     `<div class="item-meta">${esc(meta.join(' · '))}</div></div>` +
     `<button class="icon-btn item-more" aria-label="Mais opções">${icon('more')}</button>`;
@@ -617,7 +620,8 @@ function browserMenu() {
     api('pregen').then((r) => {
       if (r.enabled && r.running && r.total) { pg.textContent = `Preparando miniaturas e prévias em segundo plano: ${r.done} de ${r.total}`; pg.classList.remove('hidden'); }
     }).catch(() => {});
-    if (Tags.list.length) Sheet.row(b, { ico: 'tag', label: 'Todas as tags (A–Z)', value: String(Tags.list.length), chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => TagIndex.show()); } });
+    if (Tags.list.length) Sheet.row(b, { ico: 'person', label: 'Todas as pessoas (A–Z)', value: String(Tags.list.length), chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => TagIndex.show(Tags)); } });
+    if (Labels.list.length) Sheet.row(b, { ico: 'tag', label: 'Todas as tags (A–Z)', value: String(Labels.list.length), chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => TagIndex.show(Labels)); } });
     Admin.menuRows(b);
     Sheet.row(b, { ico: 'search', label: 'Reindexar pesquisa', onClick: async () => { Sheet.close(); toast('Reindexando…'); try { const r = await api('reindex'); toast(`${r.count.toLocaleString('pt-BR')} itens indexados`); } catch (e) { toast(e.message); } } });
   });
@@ -2095,7 +2099,8 @@ addEventListener('DOMContentLoaded', () => {
   const favLoaded = Fav.load();
   Side.init();
   B.load(pathFromHash(), false).then(async () => {
-    if (tagFromHash() != null) { history.replaceState({ tag: tagFromHash() }, '', location.href); Tags.openView(tagFromHash(), false); return; }
+    const th = tagFromHash();
+    if (th) { history.replaceState({ tag: th.name, kind: th.sys.cfg.kind }, '', location.href); th.sys.openView(th.name, false); return; }
     history.replaceState({ dir: B.path }, '', location.href);
     await favLoaded; B.render();
   });
