@@ -1171,7 +1171,11 @@ class App:
             eng = [f'{sysmon.ENGINE_NAMES.get(k, k)} {v:.0f}%' for k, v in sorted(g['types'].items(), key=lambda x: -x[1]) if v >= 1 and k in sysmon.ENGINE_NAMES]
             self.lbl_gpu_eng.configure(text=(' · '.join(eng[:3])) if eng else 'placa de vídeo parada')
             if g.get('mem') is not None:
-                setbar('vram', 0, sysmon.fmt_bytes(g['mem']), 'em uso agora')
+                tot = g.get('mem_total')
+                if tot:
+                    setbar('vram', g['mem'] * 100 / tot, sysmon.fmt_bytes(g['mem']), f'de {sysmon.fmt_bytes(tot)}' + (f' · {g["name"]}' if g.get('name') else ''))
+                else:
+                    setbar('vram', 0, sysmon.fmt_bytes(g['mem']), 'em uso agora')
         else:
             setbar('gpu', 0, '—', 'disponível só no Windows' if not sysmon.IS_WIN else 'sem contadores da placa neste Windows')
             setbar('vram', 0, '—'); self.lbl_gpu_eng.configure(text='')
@@ -1319,17 +1323,34 @@ class App:
         e2.pack(fill='x', pady=(2, 6)); e2.insert(0, self.cfg.get('token', ''))
         msg = self.label(f, '', 12, color=RED, wraplength=380); msg.pack(fill='x', pady=(4, 0))
 
-        def ok():
-            msg.configure(text='Testando…', text_color=MUTED); d.update_idletasks()
-            try:
-                name = zw.check_connection(self.cfg, e1.get(), e2.get())
-            except Exception as ex:
-                msg.configure(text=f'Não consegui conectar: {ex}', text_color=RED); return
+        busy = [False]
+
+        def done(name, err):
+            busy[0] = False
+            if not d.winfo_exists():
+                return
+            if err is not None:
+                msg.configure(text=f'Não consegui conectar: {err}', text_color=RED); return
             d.destroy()
             if name:
                 self.cfg['pc_name'] = name; self.save()
             self.add_log(time.strftime('%H:%M:%S ') + f'Conectado. Este PC aparece no app como “{name}”.')
             self.start_helper()
+
+        def ok():
+            if busy[0]:
+                return
+            busy[0] = True
+            msg.configure(text='Testando…', text_color=MUTED)
+            server, token = e1.get(), e2.get()
+
+            def work():  # o teste pode levar até 15 s: fora da janela, para ela não congelar
+                try:
+                    name, err = zw.check_connection(self.cfg, server, token), None
+                except Exception as ex:
+                    name, err = None, ex
+                self.root.after(0, lambda: done(name, err))
+            threading.Thread(target=work, daemon=True).start()
 
         b = ctk.CTkFrame(f, fg_color='transparent'); b.pack(fill='x', pady=(14, 0))
         self.button(b, 'Conectar', ok, primary=True, width=120).pack(side='right')

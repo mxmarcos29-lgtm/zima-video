@@ -121,7 +121,22 @@ def check_connection(cfg, server, token):
 
 
 # ---------------------------------------------------------------- servidor
-SESSION = requests.Session()
+class _ThreadSessions:
+    """Uma requests.Session por thread (rostos, compressão e a janela falam com o NAS ao mesmo
+    tempo, e a Session não é segura entre threads). Cada thread reaproveita as próprias conexões."""
+    _local = threading.local()
+
+    def _get(self):
+        s = getattr(self._local, 's', None)
+        if s is None:
+            s = self._local.s = requests.Session()
+        return s
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
+SESSION = _ThreadSessions()
 
 
 def crop_jpg(crop):

@@ -99,9 +99,48 @@ class _Pdh:
                 'mine': {k: min(100.0, v) for k, v in mine.items()}, 'mem': mem}
 
 
+def gpu_info():
+    """Nome e memória dedicada (VRAM) da placa principal, lidos do registro do Windows — o mesmo
+    lugar onde o Gerenciador de Dispositivos guarda. Devolve (nome, bytes) ou (None, None)."""
+    if not IS_WIN:
+        return None, None
+    try:
+        import winreg
+        base = r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        best = (None, 0)
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+            for i in range(64):
+                try:
+                    sub = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                if not sub.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(root, sub) as k:
+                        size = 0
+                        for name in ('HardwareInformation.qwMemorySize', 'HardwareInformation.MemorySize'):
+                            try:
+                                v, _ = winreg.QueryValueEx(k, name)
+                                if isinstance(v, bytes): v = int.from_bytes(v[:8], 'little')
+                                size = max(size, int(v or 0))
+                            except OSError:
+                                pass
+                        try: desc = winreg.QueryValueEx(k, 'DriverDesc')[0]
+                        except OSError: desc = None
+                        if size > best[1]:
+                            best = (desc, size)
+                except OSError:
+                    continue
+        return best if best[1] else (best[0], None)
+    except Exception:
+        return None, None
+
+
 class SysMon:
     def __init__(self):
         self.proc = psutil.Process() if psutil else None
+        self.gpu_name, self.vram_total = gpu_info()
         self.gpu = None; self.gpu_err = None
         if IS_WIN:
             try:
@@ -152,6 +191,7 @@ class SysMon:
         if self.gpu:
             try:
                 out['gpu'] = self.gpu.read(pids)
+                out['gpu']['mem_total'] = self.vram_total; out['gpu']['name'] = self.gpu_name
             except Exception as e:
                 self.gpu_err = str(e); self.gpu = None
         return out

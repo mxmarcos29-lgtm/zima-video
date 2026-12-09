@@ -140,6 +140,7 @@ class Compressor:
         self.level = 'maximo'
         self.ff = None
         self.ok_enc = {}           # (codificador, formato) → variante que funciona neste PC (ou None)
+        self.gpu_fails = {}        # (codificador, formato) → falhas seguidas da placa
         self.enc_err = {}          # (codificador, formato) → por que falhou no teste
         self.has_vmaf = None
         self.thread = None
@@ -240,6 +241,15 @@ class Compressor:
                 if ok:
                     self.ok_enc[key] = variant; self.enc_err.pop(key, None); break
         return self.ok_enc[key]
+
+    def _gpu_failed(self, enc, codec):
+        """A placa recusou UM vídeo: este vai pelo processador, mas a placa só é deixada de lado
+        para os próximos depois de 3 falhas seguidas (um arquivo estranho não desliga a GPU de vez)."""
+        key = (enc, codec)
+        self.gpu_fails[key] = self.gpu_fails.get(key, 0) + 1
+        if self.gpu_fails[key] >= 3:
+            self.ok_enc[key] = None
+            self.say(f'A {enc_label(enc)} falhou 3 vezes seguidas; os próximos vídeos vão pelo processador.')
 
     def pick(self, codec, force_cpu=False):
         if self.use_gpu and not force_cpu:
@@ -448,7 +458,7 @@ class Compressor:
                 except RuntimeError as e:
                     if not enc.startswith('lib') and not force_cpu and 'cancelado' not in str(e):
                         self.say(f'A {enc_label(enc)} falhou no teste ({e}); tentando pelo processador.')
-                        self.ok_enc[(enc, codec)] = None
+                        self._gpu_failed(enc, codec)
                         return self._process(job, tmpdir, force_cpu=True)
                     raise
                 for f in os.listdir(tmpdir):
@@ -520,7 +530,17 @@ class Compressor:
                     try: psutil.Process(p.pid).suspend(); paused = True
                     except Exception: break
                     self.current['stage'] = 'pausada'; self.emit('compress', self.current)
+                # pausado continua dando sinal de vida: sem isso, depois de 10 min o NAS acharia
+                # que o ajudante sumiu e devolveria o vídeo para a fila
+                if time.time() - last_post > 60:
+                    last_post = time.time()
+                    if self._progress(job):
+                        cancelled = True; break
                 time.sleep(2)
+            if cancelled:
+                try: psutil.Process(p.pid).resume()
+                except Exception: pass
+                p.kill(); break
             if paused and (self.allowed() or self._stop.is_set()):
                 try: psutil.Process(p.pid).resume()
                 except Exception: pass
@@ -537,7 +557,7 @@ class Compressor:
             if not enc.startswith('lib') and not force_cpu:
                 # a placa recusou este vídeo: faz pelo processador
                 self.say(f'A {enc_label(enc)} não conseguiu comprimir ({msg}); tentando pelo processador.')
-                self.ok_enc[(enc, codec)] = None
+                self._gpu_failed(enc, codec)
                 return self._process(job, tmpdir, force_cpu=True)
             raise RuntimeError(f'ffmpeg: {msg}')
         # 3) envia o arquivo pronto
@@ -576,6 +596,7 @@ class Compressor:
         else:
             self.failed += 1
             self.say(f'✗ {job["name"]}: {res.get("error")}')
+        if not force_cpu: self.gpu_fails.pop((enc, codec), None)  # deu certo: zera as falhas seguidas
         self.emit('cdone', rec)
 
 

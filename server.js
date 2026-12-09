@@ -370,6 +370,10 @@ async function serveFile(req, res, abs, { download = false, cache = false, immut
     'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : cache ? 'public, max-age=86400' : 'private, max-age=0, must-revalidate',
   };
   if (download) headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}`;
+  // arquivos da biblioteca nunca rodam como página do app: um SVG com <script> aberto direto
+  // fica numa origem isolada (sandbox) e o navegador não "adivinha" outro tipo
+  headers['X-Content-Type-Options'] = 'nosniff';
+  if (!/^(video|audio)\//.test(type)) headers['Content-Security-Policy'] = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
   const range = req.headers.range;
   let start = 0; let end = st.size - 1; let code = 200;
   if (range && /^bytes=/.test(range)) {
@@ -385,6 +389,7 @@ async function serveFile(req, res, abs, { download = false, cache = false, immut
   res.writeHead(code, headers);
   if (req.method === 'HEAD') return res.end();
   const stream = fs.createReadStream(abs, { start, end, highWaterMark: 256 * 1024 });
+  stream.on('error', (e) => { console.warn('[arquivo]', e.message); res.destroy(); });
   stream.pipe(res);
   const media = /^(video|audio)\//.test(type) && end - start > 4 * 1024 * 1024;
   if (media) activeStreams++;
@@ -479,6 +484,7 @@ async function serveProgressive(req, res, abs, q) {
     proc = spawn(FFMPEG, build(hw), { stdio: ['ignore', 'pipe', 'pipe'] });
     proc.stdout.on('data', (d) => { sent += d.length; if (!res.write(d)) { proc.stdout.pause(); res.once('drain', () => proc && proc.stdout.resume()); } });
     proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+    proc.on('error', (e) => { console.warn('[transcode]', e.message); if (!closed) res.destroy(); });
     proc.on('close', (code) => {
       if (closed) return;
       if (code !== 0 && sent === 0 && hw !== 'none') { console.warn('[transcode] hw falhou, usando software:', err.trim()); return start('none'); }
@@ -573,6 +579,7 @@ function hlsStartJob(job, n, hw = HWACCEL) {
   const proc = spawn(FFMPEG, a, { stdio: ['ignore', 'ignore', 'pipe'] });
   let err = '';
   proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+  proc.on('error', (e) => { err += e.message; }); // ex.: ffmpeg sumiu; o 'close' em seguida marca o erro
   proc.on('close', (code) => {
     if (job.proc !== proc) return;
     job.proc = null; job.done = code === 0;
@@ -1803,20 +1810,25 @@ function scoreFor(mean, p) {
 // cada pessoa tem uma coluna fixa; cada linha guarda a semelhança (32 bits) e a versão dos rostos de
 // referência usada no cálculo (antes era um Map por linha: ~500 MB com milhares de vídeos e centenas de pessoas)
 const simCol = new Map();
-function simTo(row, tag) {
-  const p = protosOf(tag);
-  let i = simCol.get(tag); if (i === undefined) { i = simCol.size; simCol.set(tag, i); }
-  if (!row.simV || row.simV.length <= i) {
-    const n = Math.max(i + 1, simCol.size) + 8;
-    const v = new Float32Array(n); const ver = new Uint32Array(n);
-    if (row.simV) { v.set(row.simV); ver.set(row.simVer); }
-    row.simV = v; row.simVer = ver;
-  }
-  if (row.simVer[i] === p.ver) return row.simV[i];
-  const v = scoreFor(row.mean, p);
-  row.simV[i] = v; row.simVer[i] = p.ver;
+const colOf = (tag) => { let i = simCol.get(tag); if (i === undefined) { i = simCol.size; simCol.set(tag, i); } return i; };
+function growSim(row, i) {
+  const n = Math.max(i + 1, simCol.size) + 8;
+  const v = new Float32Array(n); const ver = new Uint32Array(n);
+  if (row.simV) { v.set(row.simV); ver.set(row.simVer); }
+  row.simV = v; row.simVer = ver;
+}
+// laços que comparam MUITOS rostos com as mesmas pessoas resolvem cada pessoa uma vez só (protótipos e coluna)
+// em vez de a cada comparação — com milhares de vídeos e centenas de pessoas isso era a maior parte do tempo
+const tagCols = (tags) => tags.map((t) => ({ t, p: protosOf(t), i: colOf(t) }));
+function simAt(row, c) {
+  const i = c.i;
+  if (!row.simV || row.simV.length <= i) growSim(row, i);
+  if (row.simVer[i] === c.p.ver) return row.simV[i];
+  const v = scoreFor(row.mean, c.p);
+  row.simV[i] = v; row.simVer[i] = c.p.ver;
   return v;
 }
+const simTo = (row, tag) => simAt(row, { p: protosOf(tag), i: colOf(tag) });
 // melhor pessoa para um rosto, exigindo uma folga sobre a segunda colocada (pessoas parecidas não se confundem)
 function bestOf(row, tags) {
   let tag = null; let sim = -1; let second = -1;
@@ -1995,17 +2007,25 @@ async function finishCompress(it, tmpAbs) {
     const want = abs.slice(0, -path.extname(abs).length) + outExt;
     finalAbs = (await statSafe(want)) ? path.join(path.dirname(abs), await freeName(path.dirname(abs), path.basename(want))) : want;
   }
+  // o original só é apagado DEPOIS que o comprimido está no lugar: primeiro ele vai para a
+  // lixeira (ou para uma cópia de segurança escondida), e volta sozinho se a troca falhar
+  const id = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+  let aside;
   if (it.trash !== false) {
     const tdir = path.join(await mountRoot(abs), TRASH_DIR);
     await fsp.mkdir(tdir, { recursive: true });
-    const id = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
-    const stored = path.join(tdir, `${id}-${path.basename(abs)}`);
-    await fsp.rename(abs, stored);
+    aside = path.join(tdir, `${id}-${path.basename(abs)}`);
+  } else aside = path.join(path.dirname(abs), `.zv-bak-${id}-${path.basename(abs)}`);
+  await fsp.rename(abs, aside);
+  try { await fsp.rename(tmpAbs, finalAbs); } catch (e) {
+    await fsp.rename(aside, abs).catch((e2) => console.warn('[compress] não consegui devolver o original:', aside, e2.message));
+    throw new Error(`não consegui colocar o arquivo comprimido no lugar: ${e.message}`);
+  }
+  if (it.trash !== false) {
     const trash = await loadTrash();
-    trash.push({ id, original: relOf(abs), stored: relOf(stored), name: path.basename(abs), dir: false, size: st0.size, deletedAt: Date.now(), saved: {}, note: 'original antes de comprimir' });
+    trash.push({ id, original: relOf(abs), stored: relOf(aside), name: path.basename(abs), dir: false, size: st0.size, deletedAt: Date.now(), saved: {}, note: 'original antes de comprimir' });
     await saveJSON(TRASH_FILE, trash);
-  } else await fsp.rm(abs, { force: true });
-  await fsp.rename(tmpAbs, finalAbs);
+  } else await fsp.rm(aside, { force: true }).catch(() => {});
   await fsp.utimes(finalAbs, st0.atime, st0.mtime).catch(() => {}); // mesma data: a ordem por data não muda
   if (finalAbs !== abs) await relocate([[relOf(abs), relOf(finalAbs)]]);
   listCache.clear(); indexBuiltAt = 0;
@@ -2128,10 +2148,17 @@ async function compressUpload(req, id) {
   const abs = resolveSafe(it.path);
   const ext = String(req.headers['x-out-ext'] || '.mp4').toLowerCase() === '.mkv' ? '.mkv' : '.mp4';
   const tmp = compressTmp(abs, it.id, ext);
-  await new Promise((resolve, reject) => {
-    const ws = fs.createWriteStream(tmp);
-    req.pipe(ws); ws.on('finish', resolve); ws.on('error', reject); req.on('error', reject);
-  });
+  // enviar um vídeo grande leva tempo: enquanto chegam bytes o trabalho continua "vivo",
+  // senão a checagem de 10 min o devolveria para a fila no meio do envio
+  it.beat = Date.now();
+  req.on('data', () => { it.beat = Date.now(); });
+  try {
+    await new Promise((resolve, reject) => {
+      const ws = fs.createWriteStream(tmp);
+      req.pipe(ws); ws.on('finish', resolve); ws.on('error', reject); req.on('error', reject);
+      req.on('aborted', () => reject(new Error('envio interrompido')));
+    });
+  } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
   if (req.headers['x-vmaf']) it.vmaf = +(+req.headers['x-vmaf']).toFixed(1);
   if (req.headers['x-enc']) it.enc = String(req.headers['x-enc']).slice(0, 60);
   try { await finishCompress(it, tmp); }
@@ -2163,18 +2190,27 @@ function nameHits(rel) {
 }
 const NAME_BONUS = 0.06;
 // distribui as pessoas entre os rostos de um vídeo: maior pontuação primeiro, cada pessoa e cada rosto uma vez só
-function assignVideo(rows, tags) {
+function assignVideo(rows, tags, cols = tagCols(tags)) {
   if (!tags.length || !rows.length) return new Map();
   const hits = nameHits(rows[0].rel);
   const cand = [];
   for (const r of rows) {
     if (allIgnored(r)) continue;
-    const sc = tags.map((t) => [t, simTo(r, t)]).sort((a, b) => b[1] - a[1]);
-    for (let i = 0; i < sc.length && i < 3; i++) {
-      const [t, v] = sc[i]; const bonus = hits.has(t) ? NAME_BONUS : 0; const thr = protosOf(t).thr;
+    // só as 3 pessoas mais parecidas importam: acha as 3 numa passada (sem montar e ordenar a lista toda);
+    // em empate fica a ordem das pessoas, como na ordenação estável de antes
+    let v0 = -Infinity; let v1 = -Infinity; let v2 = -Infinity; let c0 = null; let c1 = null; let c2 = null;
+    for (const c of cols) {
+      const v = simAt(r, c);
+      if (v > v0) { v2 = v1; c2 = c1; v1 = v0; c1 = c0; v0 = v; c0 = c; }
+      else if (v > v1) { v2 = v1; c2 = c1; v1 = v; c1 = c; }
+      else if (v > v2) { v2 = v; c2 = c; }
+    }
+    const sc = [[c0, v0], [c1, v1], [c2, v2]].slice(0, Math.min(3, cols.length));
+    for (let i = 0; i < sc.length; i++) {
+      const [c, v] = sc[i]; const t = c.t; const bonus = hits.has(t) ? NAME_BONUS : 0; const thr = c.p.thr;
       if (v + bonus < thr) continue;
       // empate com outra pessoa (sósias) e sem pista do nome: não decide
-      const other = sc.find(([t2]) => t2 !== t);
+      const other = i === 0 ? sc[1] : sc[0];
       if (other && v - other[1] < 0.05 && !bonus) continue;
       cand.push({ r, t, v, adj: v + bonus, thr, bonus });
     }
@@ -2198,8 +2234,8 @@ let assignCache = { key: '', map: null };
 function allAssignments() {
   const key = `${faceVer}|${peopleVer}|${tagVer}`;
   if (assignCache.key === key) return assignCache.map;
-  const tags = refTags(); const map = new Map();
-  for (const rows of rowsByVideo().values()) for (const [k, v] of assignVideo(rows, tags)) map.set(k, v);
+  const tags = refTags(); const cols = tagCols(tags); const map = new Map();
+  for (const rows of rowsByVideo().values()) for (const [k, v] of assignVideo(rows, tags, cols)) map.set(k, v);
   assignCache = { key, map };
   return map;
 }
@@ -3023,7 +3059,10 @@ async function serveStatic(req, res, pathname) {
   headers['Content-Length'] = st.size;
   res.writeHead(200, headers);
   if (req.method === 'HEAD') return res.end();
-  fs.createReadStream(abs).pipe(res);
+  const stream = fs.createReadStream(abs);
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
+  res.on('close', () => stream.destroy());
 }
 
 // ---------------------------------------------------------------- auth
@@ -3043,10 +3082,13 @@ function checkAuth(req, res) {
 // ---------------------------------------------------------------- router
 const server = http.createServer(async (req, res) => {
   try {
-    if (!req.url.startsWith('/api/worker/') && !checkAuth(req, res)) return;
-    const u = new URL(req.url, 'http://x');
+    // a URL é normalizada ANTES da checagem de senha: "/api/worker/../list" vira "/api/list"
+    // e não pode escapar da autenticação só por começar com /api/worker/
+    let u;
+    try { u = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); }
     const q = u.searchParams;
     const p = u.pathname;
+    if (!p.startsWith('/api/worker/') && !checkAuth(req, res)) return;
     if (!p.startsWith('/api/')) return await serveStatic(req, res, p);
 
     switch (p) {
