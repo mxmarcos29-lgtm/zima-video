@@ -5,7 +5,7 @@ RUN apk add --no-cache ffmpeg tini \
  && if [ "$(uname -m)" = "x86_64" ]; then apk add --no-cache intel-media-driver libva-intel-driver mesa-va-gallium || true; fi
 
 WORKDIR /app
-COPY package.json server.js ./
+COPY package.json server.js people.js common.js ./
 COPY public ./public
 COPY worker ./worker
 

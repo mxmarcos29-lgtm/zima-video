@@ -210,4 +210,4 @@ Sem dependências npm — só Node.js ≥ 18 e `ffmpeg`/`ffprobe` no PATH.
 MEDIA_ROOT=/caminho/dos/videos CACHE_DIR=./cache node server.js
 ```
 
-Estrutura: `server.js` (API, streaming, conversão, miniaturas, pesquisa) e `public/` (interface em JS puro). `public/vendor/hls.light.min.js` é o [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0).
+Estrutura: `server.js` (API, streaming, conversão, miniaturas, pesquisa), `people.js` (reconhecimento facial, numa thread separada para as contas pesadas não travarem o servidor), `common.js` (funções usadas pelos dois) e `public/` (interface em JS puro). Testes: `npm test`. `public/vendor/hls.light.min.js` é o [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0).

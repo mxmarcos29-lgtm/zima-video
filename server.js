@@ -10,6 +10,11 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { spawn } = require('child_process');
+const { Worker } = require('worker_threads');
+const {
+  norm, sha1, HttpError, pathHelpers, saveJSON, loadJSON, TAG_COLORS, ptSort, cleanTagName, tagKey, findTag,
+  normName, NAME_STOP, typoOf, rpc,
+} = require('./common');
 
 // ---------------------------------------------------------------- config
 const ROOT = path.resolve(process.env.MEDIA_ROOT || '/media');
@@ -31,6 +36,7 @@ const NICE = ['/usr/bin/nice', '/bin/nice'].find((f) => { try { fs.accessSync(f)
 const INDEX_TTL = parseInt(process.env.SEARCH_INDEX_TTL || '600', 10) * 1000;
 const SEG = 4; // duração dos segmentos HLS (s): menor = conversão começa a tocar mais cedo
 const PUBLIC = path.join(__dirname, 'public');
+const { resolveSafe, relOf } = pathHelpers(ROOT);
 
 const EXT = {
   video: 'mp4 m4v mkv webm mov avi wmv flv mpg mpeg mpe m2ts mts ts m2v vob 3gp 3g2 ogv asf rm rmvb divx xvid f4v mxf dv qt nut y4m'.split(' '),
@@ -56,8 +62,6 @@ const MIME = {
 const extOf = (n) => path.extname(n).slice(1).toLowerCase();
 const typeOf = (n) => TYPE_BY_EXT[extOf(n)] || 'file';
 const isHidden = (n) => !SHOW_HIDDEN && (n.startsWith('.') || n.startsWith('@') || n === '$RECYCLE.BIN' || n === 'System Volume Information' || n === 'lost+found');
-const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
 
 fs.mkdirSync(path.join(CACHE, 'thumbs'), { recursive: true });
 fs.mkdirSync(path.join(CACHE, 'subs'), { recursive: true });
@@ -84,16 +88,7 @@ fs.rmSync(path.join(CACHE, 'hls'), { recursive: true, force: true });
 fs.mkdirSync(path.join(CACHE, 'hls'), { recursive: true });
 
 // ---------------------------------------------------------------- helpers
-class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 
-/** Converte caminho relativo (da URL) em absoluto, garantindo que fique dentro de ROOT. */
-function resolveSafe(rel) {
-  rel = String(rel || '').replace(/\\/g, '/');
-  const abs = path.resolve(ROOT, '.' + path.posix.normalize('/' + rel));
-  if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) throw new HttpError(403, 'Caminho inválido');
-  return abs;
-}
-const relOf = (abs) => path.relative(ROOT, abs).split(path.sep).join('/');
 
 const acceptsGzip = (req) => !!req && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
 function sendJSON(res, obj, code = 200) {
@@ -238,7 +233,7 @@ async function buildIndex() {
     }
   }
   index = out; indexBuiltAt = Date.now();
-  if ([...foundCache].join('\n') !== [...cacheRels].join('\n')) { cacheRels.clear(); for (const c of foundCache) cacheRels.add(c); }
+  if ([...foundCache].join('\n') !== [...cacheRels].join('\n')) { cacheRels.clear(); for (const c of foundCache) cacheRels.add(c); if (engine) engine.emit('cacheRels', [...cacheRels]); }
   if (cacheRels.size) purgeCacheItems().catch((e) => console.error('cache purge', e));
   console.log(`[busca] índice com ${out.length} itens em ${Date.now() - t0}ms`);
   return out;
@@ -891,23 +886,9 @@ async function setFavorite(rel, on) {
 }
 
 // ---------------------------------------------------------------- JSON persistente (escrita atômica e em fila)
-const jsonWrites = new Map();
-function saveJSON(file, data) {
-  const body = JSON.stringify(data, null, 1);
-  const prev = jsonWrites.get(file) || Promise.resolve();
-  const next = prev.then(async () => {
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    await fsp.writeFile(file + '.tmp', body);
-    await fsp.rename(file + '.tmp', file);
-  }).catch((e) => console.warn('[dados]', path.basename(file), e.message));
-  jsonWrites.set(file, next);
-  return next;
-}
-async function loadJSON(file, def) { try { return JSON.parse(await fsp.readFile(file, 'utf8')); } catch { return def; } }
 
 // ---------------------------------------------------------------- tags
 const TAG_FILE = path.join(DATA_DIR, 'tags.json');
-const TAG_COLORS = ['#7c5cff', '#ff5c7a', '#2bb673', '#ffb020', '#3ea6ff', '#ff7a2f', '#c05cff', '#14b8a6', '#e5484d', '#8d9eff'];
 let tagDb = null;
 let tagVer = 0; // muda a cada gravação das tags
 async function loadTags() {
@@ -915,10 +896,11 @@ async function loadTags() {
     tagDb = await loadJSON(TAG_FILE, null);
     if (!tagDb || typeof tagDb !== 'object') tagDb = {};
     tagDb.tags = tagDb.tags || {}; tagDb.items = tagDb.items || {};
+    sendTagsToEngine();
   }
   return tagDb;
 }
-const saveTags = () => { tagVer++; return saveJSON(TAG_FILE, tagDb); };
+const saveTags = () => { tagVer++; sendTagsToEngine(); return saveJSON(TAG_FILE, tagDb); };
 const tagsOf = (rel) => (tagDb && tagDb.items[rel]) || undefined;
 // Dois sistemas com o mesmo formato: "Pessoas" (tags.json — o sistema original, usado pelo reconhecimento de
 // rostos e pelos nomes dos arquivos) e "Tags" (labels.json — assuntos livres: viagem, show, aniversário...)
@@ -937,23 +919,6 @@ const labelsOf = (rel) => (labelDb && labelDb.items[rel]) || undefined;
 const setKind = (k) => (k === 'labels' ? 'labels' : 'people');
 const tagSet = (kind) => (kind === 'labels' ? loadLabels() : loadTags());
 const saveSet = (kind) => (kind === 'labels' ? saveLabels() : saveTags());
-const ptCollator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
-const ptSort = (a, b) => ptCollator.compare(a, b);
-function cleanTagName(n) {
-  n = String(n || '').replace(/\s+/g, ' ').trim().slice(0, 40);
-  if (!n) throw new HttpError(400, 'Nome de tag vazio');
-  return n;
-}
-// chave para comparar nomes de tag: sem maiúsculas, acentos e pontuação ("Maria.Souza" = "maria souza")
-const tagKey = (s) => norm(String(s || '')).replace(/[^a-z0-9]+/g, ' ').trim();
-// tag já existente com o mesmo nome (ou apelido de pessoa) — evita criar duplicadas
-function findTag(db, name) {
-  if (db.tags[name]) return name;
-  const k = tagKey(name); if (!k) return null;
-  for (const t of Object.keys(db.tags)) if (tagKey(t) === k) return t;
-  for (const [t, v] of Object.entries(db.tags)) if ((v.aliases || []).some((a) => tagKey(a) === k)) return t;
-  return null;
-}
 function lev1(a, b) { // distância de edição <= 1?
   if (a === b) return true;
   if (Math.abs(a.length - b.length) > 1) return false;
@@ -1009,7 +974,7 @@ async function mergeTags({ from, into }, kind = 'people') {
     }
     if (v.fav) dst.fav = true;
     delete db.tags[f];
-    if (kind === 'people') await peopleTagRenamed(f, into);
+    if (kind === 'people') await peopleCall('tagRenamed', f, into);
   }
   if (aliases.size) dst.aliases = [...aliases].slice(0, 30);
   await saveSet(kind);
@@ -1027,16 +992,13 @@ async function listTags(kind = 'people') {
 }
 // foto de cada pessoa: a escolhida pelo usuário, senão o rosto de referência de melhor qualidade,
 // senão o melhor rosto que o reconhecimento já ligou a ela
+// (os melhores de cada pessoa vêm prontos da thread de Pessoas)
 function personFaces(db) {
-  const q = (id) => { const f = faceById.get(id); return f ? (f.face.q != null ? f.face.q : 0.6) : -1; };
-  const auto = {};
-  for (const [id, t] of Object.entries(peopleDb.auto || {})) if (faceById.has(id) && q(id) > q(auto[t] || '')) auto[t] = id;
+  const { refs, auto, gone = [] } = pstate.avatars;
   const out = {};
   for (const [t, v] of Object.entries(db.tags)) {
-    if (v.avatar && faceById.has(v.avatar)) { out[t] = v.avatar; continue; }
-    let best = null;
-    for (const id of peopleDb.refs[t] || []) if (faceById.has(id) && (!best || q(id) > q(best))) best = id;
-    if (best || auto[t]) out[t] = best || auto[t];
+    if (v.avatar && !gone.includes(v.avatar)) { out[t] = v.avatar; continue; }
+    if (refs[t] || auto[t]) out[t] = refs[t] || auto[t];
   }
   return out;
 }
@@ -1062,10 +1024,10 @@ async function editTag({ name, newName, color, remove, person, aliases, fav, ava
   if (remove) {
     delete db.tags[name];
     for (const [k, list] of Object.entries(db.items)) { const l = list.filter((t) => t !== name); if (l.length) db.items[k] = l; else delete db.items[k]; }
-    if (kind === 'people') await peopleTagRenamed(name, null);
+    if (kind === 'people') await peopleCall('tagRenamed', name, null);
   } else {
     if (fav != null) { if (fav) db.tags[name].fav = true; else delete db.tags[name].fav; }
-    if (avatar !== undefined) { if (avatar && faceById.has(String(avatar))) db.tags[name].avatar = String(avatar); else delete db.tags[name].avatar; }
+    if (avatar !== undefined) { if (avatar && await peopleCall('faceExists', String(avatar))) db.tags[name].avatar = String(avatar); else delete db.tags[name].avatar; }
     if (color && /^#[0-9a-f]{6}$/i.test(color)) db.tags[name].color = color;
     // pessoa: usada na detecção pelo nome dos arquivos e pelo rosto; apelidos = outras formas do nome
     if (person != null) db.tags[name].person = !!person;
@@ -1075,7 +1037,7 @@ async function editTag({ name, newName, color, remove, person, aliases, fav, ava
       if (db.tags[nn]) throw new HttpError(409, `Já existe a tag “${nn}”: use “Juntar com outra tag”`);
       db.tags[nn] = db.tags[name]; delete db.tags[name];
       for (const [k, list] of Object.entries(db.items)) db.items[k] = [...new Set(list.map((t) => (t === name ? nn : t)))].sort(ptSort);
-      if (kind === 'people') await peopleTagRenamed(name, nn);
+      if (kind === 'people') await peopleCall('tagRenamed', name, nn);
     }
   }
   await saveSet(kind);
@@ -1099,7 +1061,7 @@ async function moveTagKind({ names, to }) {
       const l = list.filter((t) => t !== name); if (l.length) src.items[k] = l; else delete src.items[k];
     }
     delete src.tags[name];
-    if (from === 'people') await peopleTagRenamed(name, null);
+    if (from === 'people') await peopleCall('tagRenamed', name, null);
     n++;
   }
   await saveSet(from); await saveSet(to);
@@ -1115,8 +1077,7 @@ async function purgeCacheItems() {
   const ldb = await loadLabels(); let nl = 0;
   for (const rel of Object.keys(ldb.items)) if (inCacheRel(rel)) { delete ldb.items[rel]; nl++; }
   if (nl) await saveLabels();
-  let f = 0;
-  for (const rel of [...faceVideos.keys()]) if (inCacheRel(rel)) { fs.rm(videoFile(rel), { force: true }, () => {}); indexFaces(rel, null); f++; }
+  const f = await peopleCall('purgeCache', [...cacheRels]);
   if (n || f) console.log(`[cache] pasta de cache dentro da biblioteca escondida (${[...cacheRels].join(', ')}): ${n} tag(s) e ${f} análise(s) de rosto removidas`);
 }
 async function itemsWithTag(tag, kind = 'people') {
@@ -1352,7 +1313,7 @@ async function relocate(pairs) {
   const vdb = await loadViews(); const nv = {}; let viewChanged = false;
   for (const [k, v] of Object.entries(vdb)) { const n = map(k); if (n !== null) viewChanged = true; nv[n !== null ? n : k] = v; }
   if (viewChanged) { viewDb = nv; await saveViews(true); }
-  await peopleRelocate(pairs);
+  await peopleCall('relocate', pairs, []);
   if (favChanged) await saveFavorites();
   if (tagChanged) await saveTags();
   indexBuiltAt = 0; // a pesquisa reindexa na próxima consulta
@@ -1371,7 +1332,7 @@ async function forget(rels) {
     for (const k of Object.keys(vdb)) if (under(k, a)) { saved.views[k] = vdb[k]; delete vdb[k]; }
   }
   await saveFavorites(); await saveTags(); await saveLabels(); await saveViews(true);
-  await peopleRelocate([], rels); // rostos de itens apagados saem da análise (refazem se restaurados)
+  await peopleCall('relocate', [], rels); // rostos de itens apagados saem da análise (refazem se restaurados)
   indexBuiltAt = 0;
   return saved;
 }
@@ -1557,287 +1518,84 @@ async function fsAction(action, body) {
   } catch (e) { throw fsError(e); }
 }
 
-// ---------------------------------------------------------------- pessoas
-// Duas fontes de sugestão de tags de pessoa (tags marcadas como "pessoa"):
-//  1) nome do arquivo: procura o nome/apelidos da pessoa no nome do arquivo (sem acentos, pontuação etc.)
-//  2) rosto: um "ajudante" no PC analisa quadros dos vídeos (detecção SCRFD + assinatura ArcFace) e manda
-//     as assinaturas dos rostos. Aqui elas são agrupadas (rostos parecidos) e comparadas com as pessoas que
-//     o usuário nomeou. O NAS não faz o trabalho pesado: só guarda e compara (produto escalar de vetores).
+// ---------------------------------------------------------------- pessoas (reconhecimento facial)
+// Os rostos e as contas de Pessoas ficam numa thread separada (people.js): as contas pesadas não travam mais
+// o servidor (listar pastas, tocar vídeos) enquanto rodam. Aqui fica só o que o servidor precisa na hora,
+// que a thread manda sempre que muda: listas de pastas excluídas, fotos das pessoas e a situação de cada
+// vídeo (analisado, com erro, versão da análise).
 const PEOPLE_DIR = path.join(DATA_DIR, 'faces');
 const PEOPLE_FILE = path.join(DATA_DIR, 'people.json');
 const WORKER_FILE = path.join(DATA_DIR, 'worker.json');
-const FACE_MATCH = 0.42;   // semelhança mínima para sugerir uma pessoa (ArcFace: mesma pessoa ~0,5–0,99; outra < 0,3)
-const FACE_CLUSTER = 0.5;  // semelhança mínima para juntar rostos sem nome no mesmo grupo
-fs.mkdirSync(path.join(PEOPLE_DIR, 'v'), { recursive: true });
 fs.mkdirSync(path.join(PEOPLE_DIR, 'c'), { recursive: true });
-
-const faceVideos = new Map(); // path -> { key, at, frames, faces: [{ id, t, score, n, emb: Float32Array }] }
-const faceById = new Map();   // id -> { path, face }
-let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [], autoMarked: {}, autoMark: true };
-// autoMarked: 'caminho|pessoa' -> { at, face, sim } (vídeos marcados sozinhos, com muita certeza; dá para desfazer);
-// autoMark: liga/desliga a marcação automática
-// nameExcluded: pastas fora da busca pelo nome do arquivo; nameIgnored: chave do nome -> nome ("não é nome de pessoa");
-// nameRejected: 'caminho|tag' -> 1 (o nome no arquivo não é esta pessoa)
-// auto: faceId -> tag (aprendido sozinho pelas tags); answered: 'path|tag' -> resposta do usuário;
-// blocked: 'tag|faceId' -> rosto que o usuário disse não ser a pessoa; notPerson: tag -> 1 (não perguntar se é pessoa) // refs: tag -> [faceId]; ignored: faceId -> 1; excluded: pastas fora da análise de rosto
-// pasta (ou algo dentro dela) excluída da análise de rosto?
-const faceExcluded = (rel) => peopleDb.excluded.some((x) => rel === x || rel.startsWith(x + '/'));
-const nameExcluded = (rel) => peopleDb.nameExcluded.some((x) => rel === x || rel.startsWith(x + '/'));
-// compressExcluded: pastas que o compressor nunca mexe
-const compressExcluded = (rel) => peopleDb.compressExcluded.some((x) => rel === x || rel.startsWith(x + '/'));
-let clusterCache = null;   // grupos sem nome como a tela mostra (derivados da base; baratos de refazer)
-let clusterBase = null;    // agrupamento completo (caro): refeito quando chegam rostos novos ou por trás, com o app parado
-let clusterRebuildTimer = null;
-let faceVer = 0;               // muda quando chegam ou saem rostos
-let peopleVer = 0;             // muda a cada alteração em people.json
-let protoSeq = 0;
-const groupRows = new Map();   // rel -> [{ key, rel, ids, mean, n, simV, simVer }] (semelhança a cada pessoa, em tabela compacta)
+const cropFile = (id) => path.join(PEOPLE_DIR, 'c', id.slice(0, 2), id + '.jpg');
 const b64ToEmb = (b) => { const buf = Buffer.from(b, 'base64'); return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)); };
-const embToB64 = (e) => Buffer.from(e.buffer, e.byteOffset, e.byteLength).toString('base64');
-const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
-const videoFile = (rel) => path.join(PEOPLE_DIR, 'v', sha1(rel).slice(0, 2), sha1(rel) + '.json');
-
-// Assinatura do rosto guardada na memória em 8 bits (512 bytes em vez de 2 KB): o NAS guarda dezenas de
-// milhares de rostos. A diferença na semelhança entre dois rostos fica abaixo de 0,005 (os limites são ~0,4).
-// O arquivo em disco continua com a assinatura completa (32 bits).
-class Face {
-  #q; #s;
-  constructor(o) {
-    for (const k of ['id', 't', 'score', 'n', 'g', 'q']) if (o[k] !== undefined) this[k] = o[k];
-    this.emb = o.emb;
-  }
-  set emb(e) {
-    let m = 0; for (let i = 0; i < e.length; i++) { const a = Math.abs(e[i]); if (a > m) m = a; }
-    const s = m > 0 ? 127 / m : 1; const q = new Int8Array(e.length);
-    for (let i = 0; i < e.length; i++) q[i] = Math.round(e[i] * s);
-    this.#q = q; this.#s = s;
-  }
-  get emb() { const q = this.#q; const k = 1 / this.#s; const e = new Float32Array(q.length); for (let i = 0; i < q.length; i++) e[i] = q[i] * k; return e; }
-  // semelhança direta (sem montar a assinatura completa) com uma assinatura em 32 bits
-  dotWith(v) { const q = this.#q; let s = 0; for (let i = 0; i < q.length; i++) s += q[i] * v[i]; return s / this.#s; }
-  toJSON() { return { id: this.id, t: this.t, score: this.score, n: this.n, g: this.g, q: this.q }; }
+// listas já disponíveis antes de a thread terminar de carregar (lidas direto do people.json)
+const pstate = { excluded: [], nameExcluded: [], compressExcluded: [], nameIgnored: {}, nameRejected: {}, people: 0, avatars: { refs: {}, auto: {} } };
+try {
+  const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8'));
+  for (const k of ['excluded', 'nameExcluded', 'compressExcluded']) pstate[k] = j[k] || [];
+  for (const k of ['nameIgnored', 'nameRejected']) pstate[k] = j[k] || {};
+  pstate.people = Object.keys(j.refs || {}).length;
+} catch { /* vazio */ }
+const underAny = (list, rel) => list.some((x) => rel === x || rel.startsWith(x + '/'));
+const faceExcluded = (rel) => underAny(pstate.excluded, rel);
+const nameExcluded = (rel) => underAny(pstate.nameExcluded, rel);
+const compressExcluded = (rel) => underAny(pstate.compressExcluded, rel); // pastas que o compressor nunca mexe
+const faceMeta = new Map(); // caminho -> { v, status, at, n } (vídeos já analisados)
+let engine = null; let engineReady = null; let engineReadyResolve = null;
+function startEngine() {
+  engineReady = new Promise((r) => { engineReadyResolve = r; });
+  const w = new Worker(path.join(__dirname, 'people.js'), { workerData: { root: ROOT, dataDir: DATA_DIR } });
+  const link = rpc(w, {
+    handlers: { tagOps: applyTagOps },
+    onEvent(name, data) {
+      if (name === 'ready') { faceMeta.clear(); for (const [k, v] of Object.entries(data)) faceMeta.set(k, v); engineReadyResolve(); }
+      else if (name === 'meta') { for (const [k, v] of Object.entries(data)) { if (v) faceMeta.set(k, v); else faceMeta.delete(k); } }
+      else if (name === 'state') Object.assign(pstate, data);
+    },
+  });
+  engine = link;
+  w.on('error', (e) => console.error('[pessoas] a thread de reconhecimento facial caiu:', e));
+  w.on('exit', (code) => {
+    if (engine === link) engine = null;
+    link.failAll(new HttpError(503, 'O reconhecimento facial está reiniciando; tente de novo em alguns segundos'));
+    console.warn(`[pessoas] thread encerrada (código ${code}); reiniciando em 3 s`);
+    setTimeout(() => { startEngine(); sendTagsToEngine(); }, 3000).unref();
+  });
+  // pendurada no processo, mas não o segura aberto
+  w.unref();
 }
-const toFace = (f) => (f instanceof Face ? f : new Face(f));
-
-function indexFaces(rel, rec) {
-  if (rec && rec.faces) rec.faces = rec.faces.map(toFace);
-  const old = faceVideos.get(rel);
-  if (old) for (const f of old.faces) faceById.delete(f.id);
-  groupRows.delete(rel); faceVer++;
-  if (clusterBase) clusterBase.dirty.add(rel);
-  if (!rec) { faceVideos.delete(rel); clusterCache = null; return; }
-  faceVideos.set(rel, rec);
-  for (const f of rec.faces) faceById.set(f.id, { path: rel, face: f });
-  clusterCache = null;
+// chamada à thread de Pessoas (espera ela ficar pronta)
+async function peopleCall(name, ...args) {
+  await engineReady;
+  if (!engine) throw new HttpError(503, 'O reconhecimento facial está reiniciando; tente de novo em alguns segundos');
+  return engine.call(name, ...args);
 }
-(function loadFaces() {
-  try {
-    for (const d of fs.readdirSync(path.join(PEOPLE_DIR, 'v'))) {
-      for (const f of fs.readdirSync(path.join(PEOPLE_DIR, 'v', d))) {
-        try {
-          const j = JSON.parse(fs.readFileSync(path.join(PEOPLE_DIR, 'v', d, f), 'utf8'));
-          indexFaces(j.path, { key: j.key, at: j.at, frames: j.frames, status: j.status, v: j.v || 1, faces: (j.faces || []).map((x) => ({ ...x, emb: b64ToEmb(x.emb) })),
-            groups: (j.groups || []).map((g) => ({ ...g, tpl: b64ToEmb(g.tpl) })) });
-        } catch { /* arquivo corrompido: ignora */ }
-      }
+// as tags vão para a thread a cada gravação (ela precisa delas para as contas)
+function sendTagsToEngine() { if (engine && tagDb) engine.emit('tags', { db: tagDb, ver: tagVer }); }
+// mudanças nas tags pedidas pela thread: aplica sobre as tags atuais e grava. Se a lista do vídeo não mudou
+// aqui nesse meio-tempo, fica exatamente como a thread deixou; se mudou, junta as duas mudanças.
+async function applyTagOps({ items = [], tags = [] }) {
+  const db = await loadTags();
+  const same = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+  for (const { rel, base, next } of items) {
+    const cur = db.items[rel] || null;
+    let out;
+    if (same(cur, base)) out = next;
+    else {
+      const add = (next || []).filter((t) => !(base || []).includes(t)); const rem = (base || []).filter((t) => !(next || []).includes(t));
+      out = [...new Set([...(cur || []).filter((t) => !rem.includes(t)), ...add])].sort(ptSort);
     }
-  } catch { /* sem dados */ }
-  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [], autoMarked: j.autoMarked || {}, autoMark: j.autoMark !== false }; } catch { /* vazio */ }
-})();
-async function saveFaceVideo(rel, rec) {
-  const file = videoFile(rel);
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  await saveJSON(file, { path: rel, key: rec.key, at: rec.at, frames: rec.frames, status: rec.status, v: rec.v || 1,
-    faces: rec.faces.map((f) => ({ ...f, emb: embToB64(f.emb) })), groups: (rec.groups || []).map((g) => ({ ...g, tpl: embToB64(g.tpl) })) });
-}
-const savePeople = () => {
-  clusterCache = null; peopleVer++;
-  // a base de grupos é refeita por trás, 45 s depois da última mudança (para quem perdeu o nome voltar aos grupos)
-  clearTimeout(clusterRebuildTimer);
-  clusterRebuildTimer = setTimeout(() => { if (clusterBase && clusterBase.pv !== peopleVer) { clusterBase = null; clusterCache = null; try { faceClusters(); } catch { /* ignora */ } } }, 45000);
-  return saveJSON(PEOPLE_FILE, peopleDb);
-};
-async function peopleTagRenamed(from, to) {
-  // respostas ('caminho|tag') e bloqueios ('tag|rosto') acompanham a tag renomeada/juntada
-  for (const k of ['answered', 'nameRejected']) {
-    for (const key of Object.keys(peopleDb[k])) {
-      const i = key.lastIndexOf('|'); if (key.slice(i + 1) !== from) continue;
-      const v = peopleDb[k][key]; delete peopleDb[k][key];
-      if (to) peopleDb[k][`${key.slice(0, i)}|${to}`] = v;
-    }
+    if (out && out.length) db.items[rel] = out; else delete db.items[rel];
   }
-  for (const key of Object.keys(peopleDb.blocked)) {
-    const i = key.lastIndexOf('|'); if (key.slice(0, i) !== from) continue;
-    delete peopleDb.blocked[key];
-    if (to) peopleDb.blocked[`${to}|${key.slice(i + 1)}`] = 1;
+  for (const { name, base, next } of tags) {
+    const cur = db.tags[name] || null;
+    if (same(cur, base) || !cur || !next) { if (next) db.tags[name] = next; else delete db.tags[name]; }
+    else db.tags[name] = { ...cur, ...next };
   }
-  for (const [id, t] of Object.entries(peopleDb.auto)) if (t === from) { if (to) peopleDb.auto[id] = to; else delete peopleDb.auto[id]; }
-  delete peopleDb.notPerson[from];
-  if (!peopleDb.refs[from]) { await savePeople(); return; }
-  if (to) peopleDb.refs[to] = [...new Set([...(peopleDb.refs[to] || []), ...peopleDb.refs[from]])];
-  delete peopleDb.refs[from];
-  await savePeople();
+  await saveTags();
+  return { ok: true };
 }
-// renomear/mover/excluir arquivos: os rostos acompanham
-async function peopleRelocate(pairs, removed = []) {
-  const map = (p) => { for (const [a, b] of pairs) { if (p === a) return b; if (p.startsWith(a + '/')) return b + p.slice(a.length); } return null; };
-  let moved = false;
-  for (const k of ['excluded', 'nameExcluded', 'compressExcluded']) {
-    const ex = peopleDb[k].map((x) => map(x) ?? x).filter((x) => !removed.some((a) => x === a || x.startsWith(a + '/')));
-    if (ex.join('\n') !== peopleDb[k].join('\n')) { peopleDb[k] = ex; moved = true; }
-  }
-  for (const k of ['answered', 'nameRejected']) {
-    for (const key of Object.keys(peopleDb[k])) {
-      const i = key.lastIndexOf('|'); const p = key.slice(0, i); const n = map(p);
-      const gone = removed.some((x) => p === x || p.startsWith(x + '/'));
-      if (n === null && !gone) continue;
-      const v = peopleDb[k][key]; delete peopleDb[k][key]; moved = true;
-      if (n !== null) peopleDb[k][`${n}|${key.slice(i + 1)}`] = v;
-    }
-  }
-  if (moved) await savePeople();
-  for (const [rel, rec] of [...faceVideos.entries()]) {
-    const n = map(rel);
-    const gone = removed.some((a) => rel === a || rel.startsWith(a + '/'));
-    if (n === null && !gone) continue;
-    const oldFile = videoFile(rel);
-    indexFaces(rel, null);
-    if (n !== null) {
-      // o arquivo de rostos vai para o caminho novo sem regravar as assinaturas (ficam completas, em 32 bits)
-      try {
-        const j = JSON.parse(await fsp.readFile(oldFile, 'utf8')); j.path = n;
-        await fsp.mkdir(path.dirname(videoFile(n)), { recursive: true }); await saveJSON(videoFile(n), j);
-      } catch { await saveFaceVideo(n, rec); }
-      indexFaces(n, rec);
-    }
-    fs.rm(oldFile, { force: true }, () => {});
-  }
-}
-
-// ===================================================================== índice de grupos
-// Cada "linha" é uma pessoa dentro de um vídeo (o ajudante já agrupa os rostos do mesmo vídeo), com a
-// semelhança dela a cada pessoa conhecida guardada em cache. Quando os rostos de referência de UMA pessoa
-// mudam, só a coluna dessa pessoa é recalculada — por isso confirmar/recusar é rápido mesmo com milhares de vídeos.
-function rowsOf(rel) {
-  let r = groupRows.get(rel);
-  if (r === undefined) {
-    const gs = videoGroups(rel);
-    r = gs ? gs.map((g, i) => ({ key: `${rel}#${i}`, rel, ids: g.ids, mean: g.mean, n: g.n, q: g.q })) : [];
-    groupRows.set(rel, r);
-  }
-  return r;
-}
-function allRows() {
-  const out = [];
-  for (const rel of faceVideos.keys()) if (!faceExcluded(rel) && !inCacheRel(rel)) for (const r of rowsOf(rel)) out.push(r);
-  return out;
-}
-// protótipos de cada pessoa: até 12 rostos de referência bem diferentes entre si (cobre ângulos e idades)
-function pickDiverse(embs, k) {
-  if (embs.length <= k) return embs;
-  const out = [embs[0]]; const near = embs.map((e) => dot(e, embs[0]));
-  while (out.length < k) {
-    let bi = -1; let bv = 2;
-    for (let i = 0; i < embs.length; i++) if (near[i] < bv) { bv = near[i]; bi = i; }
-    if (bi < 0 || bv > 0.97) break;
-    out.push(embs[bi]);
-    for (let i = 0; i < embs.length; i++) { const x = dot(embs[i], embs[bi]); if (x > near[i]) near[i] = x; }
-  }
-  return out;
-}
-// Cada pessoa tem: protótipos (rostos de referência bem diferentes entre si), o "centro" dela e exemplos
-// negativos (rostos que o usuário disse NÃO serem ela). Rostos de referência que destoam do resto
-// (provavelmente marcados errado, ou de baixa qualidade) ficam de fora da comparação.
-const protoCache = new Map(); // tag -> { key, pv, fv, ver, embs, center, negs, bad: Set(ids suspeitos) }
-function normalized(sum) { let n = 0; for (let i = 0; i < sum.length; i++) n += sum[i] * sum[i]; n = Math.sqrt(n) || 1; return sum.map((x) => x / n); }
-function protosOf(tag) {
-  let c = protoCache.get(tag);
-  if (c && c.pv === peopleVer && c.fv === faceVer) return c;
-  const ids = (peopleDb.refs[tag] || []).filter((id) => faceById.has(id));
-  const nids = (peopleDb.neg[tag] || []).filter((id) => faceById.has(id));
-  const key = ids.join(',') + '|' + nids.join(',');
-  if (c && c.key === key) { c.pv = peopleVer; c.fv = faceVer; return c; }
-  const faces = ids.map((id) => faceById.get(id).face);
-  const E = new Map(faces.map((f) => [f.id, f.emb])); // assinaturas montadas uma vez só
-  const negs = pickDiverse(nids.map((id) => faceById.get(id).face.emb), 60);
-  const bad = new Set();
-  let good = faces;
-  if (faces.length >= 3) {
-    // centro robusto: média dos rostos mais "concordantes" (cada um comparado com todos os outros)
-    const agree = faces.map((f, i) => { const xs = faces.map((g, j) => (i === j ? -1 : dot(E.get(f.id), E.get(g.id)))).sort((a, b) => b - a); const k = Math.max(1, Math.ceil((faces.length - 1) / 2)); return xs.slice(0, k).reduce((a, b) => a + b, 0) / k; });
-    const sorted = [...agree].sort((a, b) => a - b);
-    const med = sorted[Math.floor(sorted.length / 2)];
-    for (let i = 0; i < faces.length; i++) {
-      const negHit = negs.length ? refSim(E.get(faces[i].id), negs) : -1;
-      if (agree[i] < Math.max(0.28, med - 0.18) || negHit >= 0.6) bad.add(faces[i].id);
-    }
-    if (bad.size < faces.length) good = faces.filter((f) => !bad.has(f.id)); else bad.clear();
-  }
-  const sum = new Float32Array(512);
-  for (const f of good) { const w = Math.max(0.05, f.q != null ? f.q : 0.6) ** 2; const e = E.get(f.id); for (let i = 0; i < 512; i++) sum[i] += e[i] * w; }
-  c = { key, pv: peopleVer, fv: faceVer, ver: ++protoSeq, embs: pickDiverse(good.map((f) => E.get(f.id)), 12), center: good.length ? normalized(sum) : null, negs, bad };
-  // limite próprio da pessoa: se rostos que você disse NÃO serem ela pontuam alto, a exigência sobe
-  // (pessoas com sósias/irmãos ficam mais exigentes; as fáceis continuam no limite padrão)
-  c.thr = FACE_MATCH;
-  if (negs.length >= 2 && c.embs.length) {
-    const ns = negs.map((e) => scoreFor(e, { ...c, negs: [] })).sort((a, b) => a - b);
-    const p90 = ns[Math.min(ns.length - 1, Math.floor(ns.length * 0.9))];
-    c.thr = Math.min(0.62, Math.max(FACE_MATCH, p90 + 0.03));
-  }
-  protoCache.set(tag, c);
-  return c;
-}
-const refTags = () => Object.keys(peopleDb.refs).filter((t) => protosOf(t).embs.length);
-// Pontuação de um rosto para uma pessoa. Não basta parecer com UM rosto de referência (um único rosto
-// errado fazia muita gente diferente "virar" a pessoa): precisa concordar com o segundo mais parecido e com
-// o centro dela; e perde se for mais parecido com um exemplo negativo dela.
-function scoreFor(mean, p) {
-  if (!p.embs.length) return -1;
-  // atalho: a pontuação nunca passa de "centro + 0,12"; se nem assim chega perto dos limites usados,
-  // não precisa comparar com todos os rostos de referência (deixa tudo ~10x mais rápido)
-  if (p.center && p.embs.length > 1) { const c0 = dot(mean, p.center); if (c0 + 0.12 < 0.26) return c0 + 0.12 - 0.3; }
-  let s1 = -1; let s2 = -1;
-  for (const e of p.embs) { const x = dot(mean, e); if (x > s1) { s2 = s1; s1 = x; } else if (x > s2) s2 = x; }
-  let sc;
-  if (p.embs.length === 1) sc = s1;
-  else {
-    const c = p.center ? dot(mean, p.center) : s1;
-    sc = Math.min(s1, (s1 + Math.max(s2, -1)) / 2 + 0.06, c + 0.12);
-  }
-  if (p.negs.length && refSim(mean, p.negs) >= sc - 0.02) sc -= 0.3; // parece mais com quem NÃO é ela
-  return sc;
-}
-// cada pessoa tem uma coluna fixa; cada linha guarda a semelhança (32 bits) e a versão dos rostos de
-// referência usada no cálculo (antes era um Map por linha: ~500 MB com milhares de vídeos e centenas de pessoas)
-const simCol = new Map();
-const colOf = (tag) => { let i = simCol.get(tag); if (i === undefined) { i = simCol.size; simCol.set(tag, i); } return i; };
-function growSim(row, i) {
-  const n = Math.max(i + 1, simCol.size) + 8;
-  const v = new Float32Array(n); const ver = new Uint32Array(n);
-  if (row.simV) { v.set(row.simV); ver.set(row.simVer); }
-  row.simV = v; row.simVer = ver;
-}
-// laços que comparam MUITOS rostos com as mesmas pessoas resolvem cada pessoa uma vez só (protótipos e coluna)
-// em vez de a cada comparação — com milhares de vídeos e centenas de pessoas isso era a maior parte do tempo
-const tagCols = (tags) => tags.map((t) => ({ t, p: protosOf(t), i: colOf(t) }));
-function simAt(row, c) {
-  const i = c.i;
-  if (!row.simV || row.simV.length <= i) growSim(row, i);
-  if (row.simVer[i] === c.p.ver) return row.simV[i];
-  const v = scoreFor(row.mean, c.p);
-  row.simV[i] = v; row.simVer[i] = c.p.ver;
-  return v;
-}
-const simTo = (row, tag) => simAt(row, { p: protosOf(tag), i: colOf(tag) });
-// melhor pessoa para um rosto, exigindo uma folga sobre a segunda colocada (pessoas parecidas não se confundem)
-function bestOf(row, tags) {
-  let tag = null; let sim = -1; let second = -1;
-  for (const t of tags) { const v = simTo(row, t); if (v > sim) { second = sim; sim = v; tag = t; } else if (v > second) second = v; }
-  if (tag && second > 0 && sim - second < 0.05) sim = Math.min(sim, FACE_MATCH - 0.01); // empate: não decide
-  return { tag, sim };
-}
-const allIgnored = (row) => row.ids.every((id) => peopleDb.ignored[id]);
-
 
 // ===================================================================== compressor
 // Deixa os vídeos menores SEM bagunçar a organização: a versão comprimida fica no mesmo lugar, com o mesmo
@@ -2167,228 +1925,7 @@ async function compressUpload(req, id) {
   return { ok: it.status === 'done' || it.status === 'skipped', status: it.status, error: it.error, newSize: it.newSize };
 }
 
-// ===================================================================== cruzamento por vídeo
-// Pistas que valem para o vídeo inteiro:
-//  - cada pessoa aparece no máximo UMA vez por vídeo (o ajudante já juntou as aparições dela);
-//  - pessoas diferentes do mesmo vídeo nunca são a mesma pessoa;
-//  - o nome de uma pessoa no nome do arquivo deixa o reconhecimento dela um pouco menos exigente ali.
-let nameHitCache = { key: '', map: new Map() };
-function nameHits(rel) {
-  const key = `${tagVer}`;
-  if (nameHitCache.key !== key) nameHitCache = { key, map: new Map(), pats: null };
-  const c = nameHitCache;
-  if (!c.pats) {
-    const db = tagDb || { tags: {} };
-    c.pats = Object.entries(db.tags).filter(([, v]) => v.person)
-      .map(([t, v]) => ({ t, pats: [t, ...(v.aliases || [])].map((x) => normName(x)).filter((x) => x.trim().length >= 3) }));
-  }
-  if (!c.map.has(rel)) {
-    const n = normName(path.posix.basename(rel));
-    c.map.set(rel, new Set(c.pats.filter((p) => p.pats.some((x) => n.includes(x))).map((p) => p.t)));
-  }
-  return c.map.get(rel);
-}
-const NAME_BONUS = 0.06;
-// distribui as pessoas entre os rostos de um vídeo: maior pontuação primeiro, cada pessoa e cada rosto uma vez só
-function assignVideo(rows, tags, cols = tagCols(tags)) {
-  if (!tags.length || !rows.length) return new Map();
-  const hits = nameHits(rows[0].rel);
-  const cand = [];
-  for (const r of rows) {
-    if (allIgnored(r)) continue;
-    // só as 3 pessoas mais parecidas importam: acha as 3 numa passada (sem montar e ordenar a lista toda);
-    // em empate fica a ordem das pessoas, como na ordenação estável de antes
-    let v0 = -Infinity; let v1 = -Infinity; let v2 = -Infinity; let c0 = null; let c1 = null; let c2 = null;
-    for (const c of cols) {
-      const v = simAt(r, c);
-      if (v > v0) { v2 = v1; c2 = c1; v1 = v0; c1 = c0; v0 = v; c0 = c; }
-      else if (v > v1) { v2 = v1; c2 = c1; v1 = v; c1 = c; }
-      else if (v > v2) { v2 = v; c2 = c; }
-    }
-    const sc = [[c0, v0], [c1, v1], [c2, v2]].slice(0, Math.min(3, cols.length));
-    for (let i = 0; i < sc.length; i++) {
-      const [c, v] = sc[i]; const t = c.t; const bonus = hits.has(t) ? NAME_BONUS : 0; const thr = c.p.thr;
-      if (v + bonus < thr) continue;
-      // empate com outra pessoa (sósias) e sem pista do nome: não decide
-      const other = i === 0 ? sc[1] : sc[0];
-      if (other && v - other[1] < 0.05 && !bonus) continue;
-      cand.push({ r, t, v, adj: v + bonus, thr, bonus });
-    }
-  }
-  cand.sort((a, b) => b.adj - a.adj);
-  const usedR = new Set(); const usedT = new Set(); const out = new Map();
-  for (const c of cand) {
-    if (usedR.has(c.r.key) || usedT.has(c.t)) continue;
-    usedR.add(c.r.key); usedT.add(c.t);
-    const conf = c.v >= c.thr + 0.1 || (c.bonus && c.v >= c.thr) ? 'alta' : 'media';
-    out.set(c.r.key, { tag: c.t, sim: c.v, conf, name: !!c.bonus });
-  }
-  return out;
-}
-function rowsByVideo() {
-  const by = new Map();
-  for (const r of allRows()) { if (!by.has(r.rel)) by.set(r.rel, []); by.get(r.rel).push(r); }
-  return by;
-}
-let assignCache = { key: '', map: null };
-function allAssignments() {
-  const key = `${faceVer}|${peopleVer}|${tagVer}`;
-  if (assignCache.key === key) return assignCache.map;
-  const tags = refTags(); const cols = tagCols(tags); const map = new Map();
-  for (const rows of rowsByVideo().values()) for (const [k, v] of assignVideo(rows, tags, cols)) map.set(k, v);
-  assignCache = { key, map };
-  return map;
-}
-
-// grupos de rostos sem nome, em duas passadas (como o Apple Fotos descreve):
-//  1) gulosa e conservadora (só junta o que é bem parecido) — poucos erros;
-//  2) junta grupos inteiros pela média, para recuperar a mesma pessoa em fotos mais difíceis.
-// Nunca junta duas pessoas do mesmo vídeo; rostos de qualidade muito baixa não formam grupos.
-const CLUSTER_STRICT = 0.55;
-function faceClusters() {
-  if (clusterCache) return clusterCache;
-  if (!clusterBase) clusterBase = buildClusterBase();
-  applyClusterChanges();
-  // visão atual: tira dos grupos quem já tem nome, foi ignorado ou foi reconhecido (rápido)
-  const asg = allAssignments();
-  const named = new Set(Object.values(peopleDb.refs).flat());
-  clusterCache = clusterBase.clusters.map((c) => {
-    const rows = c.rows.filter((r) => !allIgnored(r) && !r.ids.some((id) => named.has(id)) && !asg.has(r.key));
-    if (!rows.length) return null;
-    const faces = rows.flatMap((r) => r.ids.filter((id) => !peopleDb.ignored[id]));
-    const q = Math.max(...rows.map((r) => r.q || 0.6));
-    return { id: c.id, faces, sample: rows.slice(0, 8).map((r) => r.ids[0]), count: faces.length, videos: new Set(rows.map((r) => r.rel)).size, q: +q.toFixed(2), _mean: c.mean };
-  }).filter((c) => c && c.faces.length).sort((a, b) => b.videos - a.videos || b.q - a.q);
-  return clusterCache;
-}
-function buildClusterBase() {
-  const pv = peopleVer;
-  const asg = allAssignments();
-  const named = new Set(Object.values(peopleDb.refs).flat());
-  const pool = allRows().filter((r) => !allIgnored(r) && !r.ids.some((id) => named.has(id)) && !asg.has(r.key) && (r.q == null || r.q >= 0.3));
-  pool.sort((a, b) => (b.q || 0.6) * Math.log2(1 + b.n) - (a.q || 0.6) * Math.log2(1 + a.n));
-  const clusters = [];
-  for (const r of pool) placeRow(clusters, r);
-  // 2ª passada: junta grupos (no máximo os 1500 maiores, para o NAS não sofrer)
-  const big = clusters.slice().sort((a, b) => b.rows.length - a.rows.length).slice(0, 1500);
-  const pairs = [];
-  for (let i = 0; i < big.length; i++) for (let j = i + 1; j < big.length; j++) {
-    const x = dot(big[i].mean, big[j].mean);
-    if (x >= FACE_CLUSTER - 0.05) pairs.push([x, i, j]);
-  }
-  pairs.sort((a, b) => b[0] - a[0]);
-  const alive = big.map(() => true);
-  for (const [, i, j] of pairs) {
-    if (!alive[i] || !alive[j]) continue;
-    const A = big[i]; const B = big[j];
-    if ([...B.videos].some((v) => A.videos.has(v))) continue; // mesma pessoa não aparece duas vezes no vídeo
-    if (dot(A.mean, B.mean) < FACE_CLUSTER - 0.05) continue;     // a média mudou depois de outras junções
-    for (const r of B.rows) addTo(A, r);
-    alive[j] = false;
-  }
-  const final = big.filter((_, i) => alive[i]).concat(clusters.filter((c) => !big.includes(c)));
-  for (const c of final) { c.rows.sort((a, b) => (b.q || 0.6) - (a.q || 0.6)); c.id = c.rows[0].ids[0]; }
-  return { pv, clusters: final, dirty: new Set() };
-}
-function addTo(c, r) {
-  const w = Math.max(0.05, r.q || 0.6);
-  for (let i = 0; i < 512; i++) c.sum[i] += r.mean[i] * w;
-  c.mean = normalized(c.sum); c.rows.push(r); c.videos.add(r.rel);
-}
-// põe um rosto (grupo do vídeo) no grupo sem nome mais parecido, ou cria um grupo novo
-function placeRow(clusters, r) {
-  let best = null; let bs = CLUSTER_STRICT;
-  for (const c of clusters) { if (c.videos.has(r.rel)) continue; const x = dot(r.mean, c.mean); if (x > bs) { bs = x; best = c; } }
-  if (!best) { best = { sum: new Float32Array(512), mean: null, rows: [], videos: new Set(), id: r.ids[0] }; clusters.push(best); }
-  addTo(best, r);
-}
-// vídeo novo (ou refeito) entra nos grupos existentes sem refazer tudo — o servidor não trava a cada vídeo do ajudante
-function applyClusterChanges() {
-  if (!clusterBase || !clusterBase.dirty.size) return;
-  const rels = clusterBase.dirty; clusterBase.dirty = new Set();
-  for (const c of clusterBase.clusters) {
-    if (![...rels].some((rel) => c.videos.has(rel))) continue;
-    const keep = c.rows.filter((r) => !rels.has(r.rel));
-    c.rows = []; c.videos = new Set(); c.sum = new Float32Array(512);
-    for (const r of keep) addTo(c, r);
-  }
-  clusterBase.clusters = clusterBase.clusters.filter((c) => c.rows.length);
-  const asg = allAssignments();
-  const named = new Set(Object.values(peopleDb.refs).flat());
-  for (const rel of rels) {
-    if (!faceVideos.has(rel) || faceExcluded(rel) || inCacheRel(rel)) continue;
-    for (const r of rowsOf(rel)) {
-      if (allIgnored(r) || r.ids.some((id) => named.has(id)) || asg.has(r.key) || (r.q != null && r.q < 0.3)) continue;
-      placeRow(clusterBase.clusters, r);
-    }
-  }
-}
-
-// sugestões de tags: pessoas reconhecidas em vídeos que ainda não têm a tag
-async function faceSuggestions() {
-  const db = await loadTags();
-  const asg = allAssignments();
-  const rowByKey = new Map(allRows().map((r) => [r.key, r]));
-  const out = [];
-  for (const [k, a] of asg) {
-    const r = rowByKey.get(k); if (!r) continue;
-    const key = `${r.rel}|${a.tag}`;
-    if ((db.items[r.rel] || []).includes(a.tag) || peopleDb.answered[key] === 'none') continue;
-    if (r.ids.every((id) => peopleDb.blocked[`${a.tag}|${id}`])) continue;
-    out.push({ path: r.rel, name: path.posix.basename(r.rel), tag: a.tag, sim: +a.sim.toFixed(3), conf: a.conf, byName: a.name,
-      face: r.ids.find((id) => !peopleDb.ignored[id]) || r.ids[0], faces: r.ids.slice(0, 6), via: 'rosto' });
-  }
-  return out.sort((a, b) => (a.conf === b.conf ? 0 : a.conf === 'alta' ? -1 : 1) || b.sim - a.sim).slice(0, 2000);
-}
-
-// perguntas "é a mesma pessoa?" (como o Google Fotos): grupo sem nome quase parecido com alguém
-function sameQuestions() {
-  const tags = refTags(); if (!tags.length) return [];
-  const out = [];
-  for (const c of faceClusters().slice(0, 300)) {
-    if (!c._mean) continue;
-    let best = null; let bs = -1;
-    for (const t of tags) { const v = scoreFor(c._mean, protosOf(t)); if (v > bs) { bs = v; best = t; } }
-    const thr = best ? protosOf(best).thr : FACE_MATCH;
-    if (best && bs >= thr - 0.12 && bs < thr + 0.05) {
-      out.push({ kind: 'same', tag: best, sim: +bs.toFixed(3), faces: c.faces, sample: c.sample.slice(0, 6), videos: c.videos, id: c.id });
-    }
-    if (out.length >= 30) break;
-  }
-  return out.sort((a, b) => b.videos - a.videos || b.sim - a.sim);
-}
-
 // ---- pelo nome do arquivo
-const normName = (s) => ` ${norm(String(s)).replace(/\.[a-z0-9]{2,4}$/, '').replace(/[^a-z0-9]+/g, ' ').trim()} `;
-const NAME_STOP = new Set(('the and com sem para por dos das de da do e o a os as em no na vs feat ft part parte cena scene full hd uhd video '
-  + 'clip episodio episode temporada season dublado legendado remastered extended director cut edition version official trailer '
-  + 'new best collection compilation bonus behind making uncut original').split(' '));
-// distância de edição limitada (para achar erros de digitação em nomes)
-function editDist(a, b, max) {
-  if (Math.abs(a.length - b.length) > max) return max + 1;
-  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    const cur = [i]; let low = i;
-    for (let j = 1; j <= b.length; j++) {
-      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      if (j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cur[j] = Math.min(cur[j], prev[j - 2] + 1); // letras trocadas
-      low = Math.min(low, cur[j]);
-    }
-    if (low > max) return max + 1;
-    prev = cur;
-  }
-  return prev[b.length];
-}
-// "Maria Sousa" x "Maria Souza", "Joao Lmia" x "Joao Lima": mesmo número de palavras, diferença pequena
-// (1 letra em nomes curtos, 2 em nomes longos) e a primeira letra de cada palavra igual
-function typoOf(a, b) {
-  if (!a || !b || a === b) return false;
-  const wa = a.split(' '); const wb = b.split(' ');
-  if (wa.length !== wb.length || a.length < 7) return false;
-  if (wa.some((w, i) => w[0] !== wb[i][0])) return false;
-  const max = Math.min(a.length, b.length) >= 12 ? 2 : 1;
-  return editDist(a, b, max) <= max;
-}
 // conferir um nome digitado/ajustado: em quantos arquivos aparece, grafias parecidas e pessoa já cadastrada
 async function checkName(raw) {
   const name = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -2421,7 +1958,7 @@ async function checkName(raw) {
   const titled = (k) => k.split(' ').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
   return {
     name, files: exact.size, sample: [...exact].slice(0, 4).map((p) => path.posix.basename(p)),
-    variants: [...vars.entries()].filter(([g]) => !peopleDb.nameIgnored[g] && !knownKeys.has(g)).map(([g, set]) => ({ name: titled(g), files: set.size, sample: path.posix.basename([...set][0]) })).sort((a, b) => b.files - a.files).slice(0, 20),
+    variants: [...vars.entries()].filter(([g]) => !pstate.nameIgnored[g] && !knownKeys.has(g)).map(([g, set]) => ({ name: titled(g), files: set.size, sample: path.posix.basename([...set][0]) })).sort((a, b) => b.files - a.files).slice(0, 20),
     same, like,
   };
 }
@@ -2445,9 +1982,10 @@ async function nameSuggestions(scope) {
     const n = normName(name);
     const has = new Set(db.items[it.p] || []);
     for (const pp of people) {
-      if (has.has(pp.tag) || peopleDb.nameRejected[`${it.p}|${pp.tag}`]) continue;
+      if (has.has(pp.tag)) continue;
       const hit = pp.pats.find((x) => n.includes(x));
-      if (hit) sugg.push({ path: it.p, name, tag: pp.tag, match: hit.trim(), via: 'nome' });
+      // a recusa só é consultada quando o nome aparece (montar a chave para todo arquivo × pessoa era o mais lento)
+      if (hit && !pstate.nameRejected[`${it.p}|${pp.tag}`]) sugg.push({ path: it.p, name, tag: pp.tag, match: hit.trim(), via: 'nome' });
     }
     // nomes possíveis: 2–3 palavras seguidas com inicial maiúscula (ex.: "Maria Souza"), repetidas em vários arquivos
     const words = name.replace(/\.[A-Za-z0-9]{2,4}$/, '').split(/[\s._\-[\](){},+&@#!]+/).filter(Boolean);
@@ -2468,7 +2006,7 @@ async function nameSuggestions(scope) {
         if (seq.some((_, j) => covered.has(i + j))) continue;
         const k = seq.join(' ');
         const nk = normName(k);
-        if (known.has(nk) || peopleDb.nameIgnored[nk.trim()]) continue;
+        if (known.has(nk) || pstate.nameIgnored[nk.trim()]) continue;
         // já contém o nome de uma pessoa cadastrada (ex.: "Carlos Pereira Show" quando "Carlos Pereira" existe)
         if (personInside.some((x) => nk.includes(x))) continue;
         if (!cand.has(k)) cand.set(k, new Set());
@@ -2500,321 +2038,7 @@ async function nameSuggestions(scope) {
   }
   for (const c of singles) { const home = final.find((f) => typoOf(c.key, f.key)); if (home) { home.variants.push({ name: c.name, files: 1 }); for (const p of c.paths) home.paths.add(p); } }
   const out = final.slice(0, 60).map((f) => ({ name: f.name, files: f.paths.size, sample: f.sample, variants: f.variants }));
-  return { suggestions: sugg.slice(0, 2000), names: out, typos: typos.slice(0, 60), skipped, ignored: Object.keys(peopleDb.nameIgnored).length };
-}
-
-// aplicar sugestões (pares arquivo → tag)
-async function applySuggestions(pairs) {
-  const db = await loadTags();
-  let n = 0; let learned = false;
-  for (const { path: p, tag, face } of pairs || []) {
-    const rel = relOf(resolveSafe(p)); const t = cleanTagName(tag);
-    if (!db.tags[t]) continue;
-    const set = new Set(db.items[rel] || []);
-    if (!set.has(t)) { set.add(t); db.items[rel] = [...set].sort(ptSort); n++; }
-    // sugestão por rosto confirmada por você: esse rosto vira referência da pessoa (como "confirmar rostos"
-    // no Google/Apple Fotos) — a pessoa passa a ser reconhecida em mais ângulos e situações
-    if (face && faceById.has(face) && db.tags[t].person) {
-      delete peopleDb.blocked[`${t}|${face}`];
-      if ((peopleDb.refs[t] || []).includes(face)) { if (peopleDb.auto[face]) { delete peopleDb.auto[face]; learned = true; } } // aprendido e agora confirmado
-      else if (addRefSmart(t, [face], false, 1)) learned = true;
-    }
-    delete peopleDb.autoMarked[`${rel}|${t}`];
-  }
-  if (learned) await savePeople();
-  await saveTags();
-  return { ok: true, applied: n, ...(await listTags()) };
-}
-async function ensurePersonTag(name) {
-  const db = await loadTags(); const t = findTag(db, cleanTagName(name)) || cleanTagName(name);
-  if (!db.tags[t]) db.tags[t] = { color: TAG_COLORS[Object.keys(db.tags).length % TAG_COLORS.length] };
-  db.tags[t].person = true;
-  await saveTags();
-  return t;
-}
-// dar nome a um grupo de rostos: vira referência da pessoa (e marca os vídeos desses rostos)
-async function nameFaces({ faces, name, apply = true }) {
-  const t = await ensurePersonTag(name);
-  const ids = (faces || []).filter((id) => faceById.has(id));
-  // referência: os melhores rostos do grupo, no máximo 3 por vídeo e 24 no total (a tag vai para todos os vídeos)
-  const perVid = {};
-  const refs = ids.map((id) => faceById.get(id)).sort((a, b) => b.face.score - a.face.score)
-    .filter((x) => (perVid[x.path] = (perVid[x.path] || 0) + 1) <= 3).slice(0, 24).map((x) => x.face.id);
-  for (const id of ids) { delete peopleDb.ignored[id]; delete peopleDb.blocked[`${t}|${id}`]; }
-  for (const id of refs) if ((peopleDb.refs[t] || []).includes(id)) delete peopleDb.auto[id];
-  addRefSmart(t, refs, false, refs.length);
-  await savePeople();
-  if (apply) await applySuggestions([...new Set(ids.map((id) => faceById.get(id).path))].map((p) => ({ path: p, tag: t })));
-  return { ok: true, tag: t, ...(await listTags()) };
-}
-async function ignoreFaces({ faces }) {
-  for (const id of faces || []) if (faceById.has(id)) peopleDb.ignored[id] = 1;
-  await savePeople();
-  return { ok: true };
-}
-// ===================================================================== cruzamento: tags x rostos
-// Os vídeos que já têm a tag de uma pessoa (manual ou pelo nome do arquivo) ensinam como ela é:
-//  - o rosto que se repete nos vídeos com a tag (e não é de outra pessoa conhecida) é aprendido sozinho;
-//  - se o vídeo tem várias pessoas e não dá para saber qual é, vira uma pergunta;
-//  - tag comum (não marcada como pessoa) cujos vídeos têm sempre o mesmo rosto: pergunta se é uma pessoa.
-const LEARN_SAMPLE = 80;      // vídeos por pessoa usados para comparar
-const LEARN_MAX_REFS = 80;    // rostos aprendidos sozinhos por pessoa (dentro do total abaixo)
-const REFS_MAX = 140;         // rostos de referência por pessoa (confirmados + aprendidos)
-// Conjunto de referência que continua aprendendo: quando enche, o rosto aprendido mais "repetido" (o mais
-// parecido com outro da lista) dá lugar a um rosto novo que traga um visual diferente (ângulo, luz, idade).
-// Assim a pessoa nunca para de ser reforçada, sem a lista crescer sem fim.
-function refRedundancy(E, i) { let m = -1; for (let j = 0; j < E.length; j++) if (j !== i) { const x = dot(E[i], E[j]); if (x > m) m = x; } return m; }
-function addRefSmart(tag, ids, auto, max = 2) {
-  const refs = (peopleDb.refs[tag] || []).filter((id) => faceById.has(id));
-  peopleDb.refs[tag] = refs;
-  let n = 0;
-  for (const id of ids) {
-    if (n >= max) break;
-    if (refs.includes(id) || !faceById.has(id) || peopleDb.ignored[id] || peopleDb.blocked[`${tag}|${id}`]) continue;
-    const autoN = refs.reduce((a, x) => a + (peopleDb.auto[x] ? 1 : 0), 0);
-    if (refs.length >= REFS_MAX || (auto && autoN >= LEARN_MAX_REFS)) {
-      const E = refs.map((x) => faceById.get(x).face.emb);
-      const newE = faceById.get(id).face.emb;
-      let vi = -1; let vr = -2;
-      for (let i = 0; i < refs.length; i++) if (peopleDb.auto[refs[i]]) { const r = refRedundancy(E, i); if (r > vr) { vr = r; vi = i; } }
-      let nr = -1; for (const e of E) { const x = dot(newE, e); if (x > nr) nr = x; }
-      if (vi < 0 || (auto && nr >= vr)) continue; // o novo não acrescenta nada de diferente
-      delete peopleDb.auto[refs[vi]]; refs.splice(vi, 1);
-    }
-    refs.push(id);
-    if (auto) peopleDb.auto[id] = tag; else { delete peopleDb.auto[id]; delete peopleDb.ignored[id]; }
-    n++;
-  }
-  return n;
-}
-const LEARN_SURE = 0.56;      // pontuação para reforçar a referência com um vídeo novo
-function videoGroups(rel) {
-  const rec = faceVideos.get(rel);
-  if (!rec || rec.status === 'failed' || !rec.faces.length) return null;
-  const meta = new Map((rec.groups || []).map((g) => [g.g, g]));
-  const by = new Map();
-  for (const f of rec.faces) {
-    const k = f.g != null ? 'g' + f.g : f.id;
-    if (!by.has(k)) by.set(k, { g: f.g, faces: [], sum: new Float32Array(512), n: 0 });
-    const g = by.get(k); g.faces.push(f); g.n = Math.max(g.n, f.n || 1);
-    const w = Math.max(0.05, f.q != null ? f.q : 0.6) ** 2; // rostos melhores pesam mais
-    const e = f.emb; for (let i = 0; i < 512; i++) g.sum[i] += e[i] * w;
-  }
-  const out = [...by.values()].map((g) => {
-    const m = g.g != null ? meta.get(g.g) : null;
-    // análise nova: o ajudante já manda a assinatura do grupo (todas as aparições, ponderadas pela qualidade)
-    const mean = m && m.tpl && m.tpl.length === 512 ? m.tpl : normalized(g.sum);
-    g.faces.sort((a, b) => (b.q != null ? b.q : b.score) - (a.q != null ? a.q : a.score));
-    const q = m && m.q != null ? m.q : Math.max(...g.faces.map((f) => (f.q != null ? f.q : 0.6)));
-    return { g: g.g, faces: g.faces, ids: g.faces.map((f) => f.id), mean, n: m ? m.n : g.n, q, co: m ? m.co || [] : [] };
-  });
-  return out;
-}
-const refSim = (mean, embs) => { let m = -1; for (const e of embs) { const x = dot(mean, e); if (x > m) m = x; } return m; };
-let learnTimer = null; let learnLast = null;
-function scheduleLearn() { clearTimeout(learnTimer); learnTimer = setTimeout(warmPeople, 4000); }
-// deixa Pessoas pronta antes de alguém abrir: distribuição das pessoas, grupos sem nome e cruzamento com as tags
-async function warmPeople() {
-  if (!faceVideos.size) return;
-  try { await loadTags(); allAssignments(); faceClusters(); await learnFromTags(); await autoMarkPass(); sameQuestions(); } catch (e) { console.error('pessoas', e); }
-}
-// Marcação automática: quando o reconhecimento tem MUITA certeza (bem acima do limite da pessoa e bem à frente
-// da segunda colocada, e a pessoa já é bem conhecida), marca a pessoa no vídeo sozinho e aprende o rosto.
-// Tudo fica numa lista para revisar; desfazer ensina que aquele rosto não é a pessoa.
-const AUTO_MARK_OVER = 0.14;   // acima do limite da pessoa
-const AUTO_MARK_GAP = 0.12;    // à frente da segunda pessoa mais parecida
-const AUTO_MARK_REFS = 6;      // rostos de referência mínimos da pessoa
-let autoMarkKey = '';
-async function autoMarkPass() {
-  if (peopleDb.autoMark === false) return 0;
-  const db = await loadTags();
-  const k0 = `${faceVer}|${peopleVer}|${tagVer}`; if (autoMarkKey === k0) return 0;
-  const asg = allAssignments(); const tags = refTags();
-  const rowBy = new Map(); for (const r of allRows()) rowBy.set(r.key, r);
-  let n = 0; let learned = 0;
-  for (const [key, a] of asg) {
-    if (n >= 400) break;
-    const r = rowBy.get(key); if (!r) continue;
-    const t = a.tag; if (!db.tags[t] || !db.tags[t].person) continue;
-    if ((db.items[r.rel] || []).includes(t)) continue;
-    if (peopleDb.answered[`${r.rel}|${t}`] || peopleDb.nameRejected[`${r.rel}|${t}`] || faceExcluded(r.rel)) continue;
-    const p = protosOf(t);
-    if ((peopleDb.refs[t] || []).length < AUTO_MARK_REFS || p.bad.size * 3 > (peopleDb.refs[t] || []).length) continue;
-    if (a.sim < p.thr + AUTO_MARK_OVER || (r.q != null && r.q < 0.45)) continue;
-    let second = -1; for (const t2 of tags) if (t2 !== t) { const v = simTo(r, t2); if (v > second) second = v; }
-    if (a.sim - second < AUTO_MARK_GAP) continue;
-    if (r.ids.some((id) => peopleDb.blocked[`${t}|${id}`])) continue;
-    db.items[r.rel] = [...new Set([...(db.items[r.rel] || []), t])].sort(ptSort);
-    const face = r.ids[0];
-    peopleDb.autoMarked[`${r.rel}|${t}`] = { at: Date.now(), face, sim: +a.sim.toFixed(3) };
-    if (addRefSmart(t, [face], true, 1)) learned++;
-    n++;
-  }
-  if (n) {
-    // lista para revisar: guarda as 3000 mais recentes
-    const ks = Object.keys(peopleDb.autoMarked);
-    if (ks.length > 3000) for (const k of ks.sort((x, y) => peopleDb.autoMarked[x].at - peopleDb.autoMarked[y].at).slice(0, ks.length - 3000)) delete peopleDb.autoMarked[k];
-    await saveTags(); await savePeople();
-    console.log(`[pessoas] ${n} vídeo(s) marcados sozinhos (muita certeza), ${learned} rosto(s) aprendidos`);
-  }
-  autoMarkKey = `${faceVer}|${peopleVer}|${tagVer}`;
-  if (n >= 400) scheduleLearn(); // ainda tem mais: continua daqui a pouco (em partes, sem travar o NAS)
-  return n;
-}
-// desfazer marcações automáticas: tira a pessoa do vídeo e ensina que aquele rosto não é ela
-async function undoAutoMark(list) {
-  const db = await loadTags(); let n = 0;
-  for (const { path: p, tag } of list || []) {
-    const rel = relOf(resolveSafe(p)); const k = `${rel}|${tag}`; const m = peopleDb.autoMarked[k];
-    if (!m) continue;
-    const l = (db.items[rel] || []).filter((x) => x !== tag); if (l.length) db.items[rel] = l; else delete db.items[rel];
-    peopleDb.answered[k] = 'none';
-    const row = rowsOf(rel).find((r) => r.ids.includes(m.face));
-    const ids = row ? row.ids : [m.face];
-    peopleDb.refs[tag] = (peopleDb.refs[tag] || []).filter((id) => !ids.includes(id));
-    for (const id of ids) delete peopleDb.auto[id];
-    addNeg(tag, ids.slice(0, 10));
-    delete peopleDb.autoMarked[k]; n++;
-  }
-  await saveTags(); await savePeople();
-  return n;
-}
-// apoio de cada grupo dentro de uma tag: em quantos OUTROS vídeos com a mesma tag aparece um rosto parecido.
-// Só depende dos vídeos da tag e dos rostos (não das respostas), então fica em cache entre as confirmações.
-const supportCache = new Map(); // tag -> { key, fv, map: rowKey -> contagem }
-function supportFor(tag, vids) {
-  const key = vids.join('\n');
-  const c = supportCache.get(tag);
-  if (c && c.key === key && c.fv === faceVer) return c.map;
-  const map = new Map();
-  const rows = vids.map((v) => rowsOf(v));
-  for (let i = 0; i < vids.length; i++) {
-    for (const g of rows[i]) {
-      let n = 0;
-      for (let j = 0; j < vids.length; j++) {
-        if (j === i) continue;
-        for (const h of rows[j]) if (dot(g.mean, h.mean) >= FACE_CLUSTER) { n++; break; }
-      }
-      map.set(g.key, n);
-    }
-  }
-  supportCache.set(tag, { key, fv: faceVer, map });
-  return map;
-}
-let learnKey = '';
-async function learnFromTags() {
-  const db = await loadTags();
-  const k0 = `${faceVer}|${peopleVer}|${tagVer}`;
-  if (learnLast && learnKey === k0) return { ...learnLast, learned: 0 };
-  const byTag = {};
-  for (const [rel, list] of Object.entries(db.items)) {
-    if (faceExcluded(rel) || !faceVideos.has(rel)) continue;
-    for (const t of list) if (db.tags[t]) (byTag[t] = byTag[t] || []).push(rel);
-  }
-  const learned = []; const questions = [];
-  const addRefs = (tag, g, max) => addRefSmart(tag, g.ids, true, max);
-  const persons = Object.keys(byTag).filter((t) => db.tags[t].person);
-  // duas passadas: a primeira aprende o que é certo; a segunda usa o aprendido para resolver o resto
-  for (let pass = 0; pass < 2; pass++) {
-    peopleVer++; // os rostos aprendidos na passada anterior já valem como referência
-    const known = refTags();
-    for (const tag of persons) {
-      const vids = byTag[tag].filter((r) => rowsOf(r).length).slice(-LEARN_SAMPLE);
-      if (!vids.length) continue;
-      const others = known.filter((t) => t !== tag);
-      const mineKnown = known.includes(tag);
-      let support = null;
-      for (const rel of vids) {
-        if (peopleDb.answered[`${rel}|${tag}`]) continue; // usuário já respondeu
-        // tira rostos que são claramente de outra pessoa conhecida ou que o usuário disse não ser esta
-        const cand = rowsOf(rel).filter((g) => {
-          if (g.ids.every((id) => peopleDb.ignored[id] || peopleDb.blocked[`${tag}|${id}`])) return false;
-          if (!others.length) return true;
-          const mine = mineKnown ? simTo(g, tag) : -1;
-          const o = bestOf(g, others).sim;
-          return !(o >= FACE_MATCH && o > mine);
-        });
-        if (!cand.length) continue;
-        // 1) já conhece a pessoa: confere qual rosto é ela
-        if (mineKnown) {
-          const sims = cand.map((g) => simTo(g, tag));
-          const bi = sims.indexOf(Math.max(...sims));
-          if (sims[bi] >= protosOf(tag).thr) {
-            const has = cand[bi].ids.some((id) => (peopleDb.refs[tag] || []).includes(id));
-            if (!has && sims[bi] >= LEARN_SURE && pass === 0 && addRefs(tag, cand[bi], 1)) learned.push({ tag, path: rel });
-            continue;
-          }
-        }
-        // 2) não conhece (ou não achou): o rosto que se repete nos outros vídeos com a mesma tag
-        if (!support) support = supportFor(tag, vids);
-        const sup = cand.map((g) => support.get(g.key) || 0);
-        const order = cand.map((g, i) => i).sort((a, b) => sup[b] - sup[a] || cand[b].n - cand[a].n);
-        const top = order[0]; const second = order[1];
-        // só aprende sozinho quando o mesmo rosto se repete em outros vídeos com a tag (um vídeo só não basta:
-        // o nome no arquivo pode estar errado ou a pessoa nem aparecer)
-        const sure = cand.length === 1
-          ? sup[top] >= 1
-          : sup[top] >= 2 && sup[top] > (second != null ? sup[second] : -1) * 2;
-        if (sure && pass === 0) {
-          if (addRefs(tag, cand[top], 2)) learned.push({ tag, path: rel });
-        } else if (!sure && pass === 1) {
-          questions.push({
-            kind: 'who', tag, path: rel, name: path.posix.basename(rel),
-            reason: cand.length > 1 ? `Há ${cand.length} pessoas neste vídeo e não sei qual é ${tag}` : `Não tenho certeza se este rosto é ${tag}`,
-            options: order.slice(0, 6).map((i) => ({ faces: cand[i].ids.slice(0, 4), all: cand[i].ids, n: cand[i].n, seen: sup[i] })),
-          });
-        }
-      }
-    }
-  }
-  // tags comuns cujos vídeos têm sempre o mesmo rosto: talvez seja uma pessoa
-  const known = refTags();
-  for (const [tag, vids0] of Object.entries(byTag)) {
-    if (db.tags[tag].person || peopleDb.notPerson[tag]) continue;
-    const vids = vids0.filter((r) => rowsOf(r).length).slice(-LEARN_SAMPLE);
-    if (vids.length < 3) continue;
-    const support = supportFor(tag, vids);
-    let best = null;
-    for (const rel of vids) {
-      for (const g of rowsOf(rel)) {
-        const c = (support.get(g.key) || 0) + 1;
-        if (best && (c < best.c || (c === best.c && g.n <= best.g.n))) continue;
-        if (known.length && bestOf(g, known).sim >= FACE_MATCH) continue; // já é outra pessoa
-        best = { c, g, rel };
-      }
-    }
-    if (best && best.c >= Math.max(3, Math.ceil(vids.length * 0.6))) {
-      questions.push({ kind: 'isperson', tag, path: best.rel, name: path.posix.basename(best.rel), reason: `O mesmo rosto aparece em ${best.c} de ${vids.length} vídeos com a tag “${tag}”`, options: [{ faces: best.g.ids.slice(0, 4), all: best.g.ids, n: best.g.n, seen: best.c }] });
-    }
-  }
-  if (learned.length) await savePeople();
-  learnLast = { at: Date.now(), learned: learned.length, questions };
-  learnKey = `${faceVer}|${peopleVer}|${tagVer}`;
-  return learnLast;
-}
-// resposta do usuário a uma pergunta: { tag, path, faces } = este rosto é a pessoa; { none } = não aparece; { notPerson } = a tag não é pessoa
-// exemplos negativos: rostos que o usuário disse não serem a pessoa (ensina o que NÃO é ela)
-function addNeg(tag, ids) {
-  const cur = new Set(peopleDb.neg[tag] || []);
-  for (const id of ids || []) if (faceById.has(id) && !(peopleDb.refs[tag] || []).includes(id)) { cur.add(id); peopleDb.blocked[`${tag}|${id}`] = 1; }
-  peopleDb.neg[tag] = [...cur].slice(-300);
-}
-async function answerQuestion({ tag, path: p, faces, none, notPerson, others }) {
-  const db = await loadTags();
-  if (!db.tags[tag]) throw new HttpError(404, 'Tag não encontrada');
-  const rel = p ? relOf(resolveSafe(p)) : '';
-  if (notPerson) { peopleDb.notPerson[tag] = 1; await savePeople(); return { ok: true }; }
-  if (none) { peopleDb.answered[`${rel}|${tag}`] = 'none'; addNeg(tag, (others || []).slice(0, 30)); await savePeople(); return { ok: true }; }
-  const ids = (faces || []).filter((id) => faceById.has(id));
-  if (!ids.length) throw new HttpError(400, 'Escolha um rosto');
-  if (!db.tags[tag].person) { db.tags[tag].person = true; await saveTags(); }
-  const best = ids.map((id) => faceById.get(id).face).sort((a, b) => b.score - a.score).slice(0, 3).map((f) => f.id);
-  for (const id of best) { delete peopleDb.ignored[id]; delete peopleDb.blocked[`${tag}|${id}`]; if ((peopleDb.refs[tag] || []).includes(id)) delete peopleDb.auto[id]; }
-  addRefSmart(tag, best, false, best.length);
-  if (rel) peopleDb.answered[`${rel}|${tag}`] = 'faces';
-  addNeg(tag, (others || []).filter((id) => !ids.includes(id)).slice(0, 30)); // as outras opções do vídeo não são ela
-  await savePeople();
-  return { ok: true, ...(await listTags()) };
+  return { suggestions: sugg.slice(0, 2000), names: out, typos: typos.slice(0, 60), skipped, ignored: Object.keys(pstate.nameIgnored).length };
 }
 
 async function peopleStatus() {
@@ -2823,10 +2047,11 @@ async function peopleStatus() {
   const vids = all.filter((it) => !faceExcluded(it.p));
   let done = 0; let failed = 0; let faces = 0;
   let old = 0;
-  for (const it of vids) { const r = faceVideos.get(it.p); if (r) { if (r.status === 'failed') failed++; else { done++; if ((r.v || 1) < 2) old++; } faces += r.faces.length; } }
+  await engineReady;
+  for (const it of vids) { const r = faceMeta.get(it.p); if (r) { if (r.status === 'failed') failed++; else { done++; if ((r.v || 1) < 2) old++; } faces += r.n; } }
   const w = await loadJSON(WORKER_FILE, { tokens: [] });
   return {
-    videos: vids.length, old, skipped: all.length - vids.length, excluded: peopleDb.excluded, analyzed: done, failed, faces, people: Object.keys(peopleDb.refs).length,
+    videos: vids.length, old, skipped: all.length - vids.length, excluded: pstate.excluded, analyzed: done, failed, faces, people: pstate.people,
     workers: (w.tokens || []).map((t) => ({ name: t.name, created: t.created, lastSeen: t.lastSeen || 0, info: t.info || '' })),
   };
 }
@@ -2919,11 +2144,12 @@ async function nextWorkerJob() {
   }
 }
 async function nextWorkerJobInner(deadline) {
+  await withinDeadline(engineReady, deadline); // sem a lista de vídeos já analisados, mandaria refazer tudo
   const idx = await withinDeadline(getIndex(), deadline + 15000); // lista de arquivos sendo montada (logo após ligar)
   const now = Date.now();
   for (const it of idx) {
     if (it.t !== 'video') continue;
-    if (faceVideos.has(it.p) || faceExcluded(it.p)) continue;
+    if (faceMeta.has(it.p) || faceExcluded(it.p)) continue;
     if ((workerJobs.get(it.p) || 0) > now) continue;
     if ((workerFails.get(it.p) || 0) >= 3) continue;
     const abs = path.join(ROOT, it.p);
@@ -2938,8 +2164,8 @@ async function nextWorkerJobInner(deadline) {
   if (wantV >= 2) {
     const db = await loadTags();
     const personTags = new Set(Object.entries(db.tags).filter(([, v]) => v.person).map(([t]) => t));
-    const old = idx.filter((it) => it.t === 'video' && !faceExcluded(it.p) && faceVideos.has(it.p) && (faceVideos.get(it.p).v || 1) < wantV
-      && faceVideos.get(it.p).status !== 'failed' && !((workerJobs.get(it.p) || 0) > now) && (workerFails.get(it.p) || 0) < 3);
+    const old = idx.filter((it) => it.t === 'video' && !faceExcluded(it.p) && faceMeta.has(it.p) && (faceMeta.get(it.p).v || 1) < wantV
+      && faceMeta.get(it.p).status !== 'failed' && !((workerJobs.get(it.p) || 0) > now) && (workerFails.get(it.p) || 0) < 3);
     old.sort((a, b) => ((db.items[b.p] || []).some((t) => personTags.has(t)) ? 1 : 0) - ((db.items[a.p] || []).some((t) => personTags.has(t)) ? 1 : 0));
     for (const it of old.slice(0, 20)) {
       const abs = path.join(ROOT, it.p);
@@ -2953,7 +2179,7 @@ async function nextWorkerJobInner(deadline) {
   // tenta de novo sozinho, até 2 vezes por vez que o servidor liga, depois de 10 minutos
   for (const it of idx) {
     if (it.t !== 'video' || faceExcluded(it.p)) continue;
-    const rec = faceVideos.get(it.p);
+    const rec = faceMeta.get(it.p);
     if (!rec || rec.status !== 'failed' || now - (rec.at || 0) < 10 * 60000) continue;
     if ((workerJobs.get(it.p) || 0) > now || (workerRetry.get(it.p) || 0) >= 2) continue;
     const abs = path.join(ROOT, it.p);
@@ -2966,30 +2192,6 @@ async function nextWorkerJobInner(deadline) {
   return { none: true, wait: 60 };
 }
 const workerRetry = new Map();
-// reanálise de um vídeo: cada rosto antigo marcado (referência, negativo, ignorado...) passa para o rosto
-// novo mais parecido do mesmo vídeo (se for claramente o mesmo), para não perder o que o usuário ensinou
-function migrateFaceIdentity(oldFaces, newFaces) {
-  if (!newFaces.length) return;
-  const mapId = new Map();
-  for (const o of oldFaces) {
-    let best = null; let bs = 0.55;
-    const oe = o.emb;
-    for (const n of newFaces) { const x = dot(oe, n.emb); if (x > bs) { bs = x; best = n; } }
-    if (best) mapId.set(o.id, best.id);
-  }
-  if (!mapId.size) return;
-  const swap = (list) => [...new Set(list.map((id) => mapId.get(id) || id))];
-  for (const t of Object.keys(peopleDb.refs)) peopleDb.refs[t] = swap(peopleDb.refs[t]);
-  for (const t of Object.keys(peopleDb.neg)) peopleDb.neg[t] = swap(peopleDb.neg[t]);
-  for (const k of ['ignored', 'auto']) {
-    for (const [id, v] of Object.entries(peopleDb[k])) { const n = mapId.get(id); if (n) { delete peopleDb[k][id]; peopleDb[k][n] = v; } }
-  }
-  for (const key of Object.keys(peopleDb.blocked)) {
-    const i = key.lastIndexOf('|'); const n = mapId.get(key.slice(i + 1));
-    if (n) { delete peopleDb.blocked[key]; peopleDb.blocked[`${key.slice(0, i)}|${n}`] = 1; }
-  }
-  savePeople();
-}
 // recortes de rosto na memória (os mais usados), para a tela Pessoas abrir rápido
 const cropMem = new Map(); let cropMemBytes = 0;
 async function cropBytes(id) {
@@ -3008,7 +2210,7 @@ async function workerResult(body) {
     const emb = b64ToEmb(f.emb); if (emb.length !== 512) continue;
     const id = crypto.randomBytes(6).toString('hex');
     if (f.crop) {
-      const cf = path.join(PEOPLE_DIR, 'c', id.slice(0, 2), id + '.jpg');
+      const cf = cropFile(id);
       await fsp.mkdir(path.dirname(cf), { recursive: true });
       await fsp.writeFile(cf, Buffer.from(f.crop, 'base64'));
     }
@@ -3020,16 +2222,9 @@ async function workerResult(body) {
     groups.push({ g: +g.g, tpl, q: +g.q || 0, n: +g.n || 1, tracks: +g.tracks || 1, co: (g.co || []).map(Number).slice(0, 50) });
   }
   const rec = { key: body.key, at: Date.now(), frames: +body.frames || 0, status: body.error ? 'failed' : 'ok', v: +body.v || 1, faces, groups };
-  // substitui análise antiga (apaga recortes antigos). O que você já ensinou sobre os rostos antigos
-  // (rostos de referência, "não é ela", ignorados) passa para os rostos novos equivalentes.
-  const old = faceVideos.get(rel);
-  if (old && !body.error) migrateFaceIdentity(old.faces, faces);
-  if (old) for (const f of old.faces) fs.rm(path.join(PEOPLE_DIR, 'c', f.id.slice(0, 2), f.id + '.jpg'), { force: true }, () => {});
-  await saveFaceVideo(rel, rec); // antes de indexar: no disco vai a assinatura completa
-  indexFaces(rel, rec);
+  const r = await peopleCall('ingest', rel, rec, !!body.error); // a thread de Pessoas guarda e indexa
   workerJobs.delete(rel);
-  scheduleLearn();
-  return { ok: true, faces: faces.length };
+  return r;
 }
 
 // ---------------------------------------------------------------- static
@@ -3195,99 +2390,29 @@ const server = http.createServer(async (req, res) => {
       case '/api/people/status': await requireAdminGet(req); return sendJSON(res, await peopleStatus());
       case '/api/people/name-check': await requireAdmin(req); return sendJSON(res, await checkName((await readBody(req)).name));
       case '/api/people/names': await requireAdmin(req); return sendJSON(res, await nameSuggestions((await readBody(req)).scope || ''));
-      case '/api/people/persons': {
-        // todas as pessoas de uma vez (para a barra lateral): rosto para o avatar e números
+      // rotas atendidas pela thread de Pessoas: aqui só a senha e o corpo do pedido
+      case '/api/people/persons': case '/api/people/questions': case '/api/people/clusters': case '/api/people/suggestions':
+      case '/api/people/person': case '/api/people/face': {
         await requireAdminGet(req);
-        const db = await loadTags();
-        const count = {};
-        for (const list of Object.values(db.items)) for (const t of list) count[t] = (count[t] || 0) + 1;
-        const sugg = {}; for (const x of await faceSuggestions()) sugg[x.tag] = (sugg[x.tag] || 0) + 1;
-        const out = Object.entries(db.tags).filter(([, v]) => v.person).map(([t, v]) => {
-          const ids = (peopleDb.refs[t] || []).filter((id) => faceById.has(id));
-          const p = ids.length ? protosOf(t) : null;
-          const best = ids.filter((id) => !(p && p.bad.has(id))).sort((a, b) => ((faceById.get(b).face.q || 0.6) - (faceById.get(a).face.q || 0.6)))[0] || ids[0] || null;
-          return { tag: t, color: v.color, count: count[t] || 0, refs: ids.length, bad: p ? p.bad.size : 0, face: best, sugg: sugg[t] || 0, thr: p ? +p.thr.toFixed(2) : FACE_MATCH };
-        }).sort((a, b) => ptSort(a.tag, b.tag));
-        return sendJSON(res, { persons: out });
+        const name = p.slice('/api/people/'.length);
+        return sendJSON(res, await peopleCall('route', name, Object.fromEntries(q)));
       }
-      case '/api/people/apply': await requireAdmin(req); return sendJSON(res, await applySuggestions((await readBody(req)).pairs));
+      case '/api/people/apply': case '/api/people/answer': case '/api/people/name': case '/api/people/ignore':
+      case '/api/people/reject': case '/api/people/reset-auto': case '/api/people/unlink': case '/api/people/name-reject': {
+        await requireAdmin(req); const b = await readBody(req);
+        const name = { 'reset-auto': 'resetAuto', 'name-reject': 'nameReject' }[p.slice('/api/people/'.length)] || p.slice('/api/people/'.length);
+        const r = await peopleCall('route', name, b);
+        // a thread mexeu nas tags: a resposta leva a lista atualizada (como antes)
+        if (r && r.__tags) { delete r.__tags; return sendJSON(res, { ...r, ...(await listTags()) }); }
+        return sendJSON(res, r);
+      }
       case '/api/people/automark': {
         // GET: vídeos marcados sozinhos (mais recentes primeiro); POST { enabled } | { undo: [{path, tag}] } | { ok: [{path, tag}] }
-        if (req.method === 'GET') {
-          await requireAdminGet(req);
-          const items = Object.entries(peopleDb.autoMarked).map(([k, v]) => { const i = k.lastIndexOf('|'); const rel = k.slice(0, i); return { path: rel, name: path.posix.basename(rel), tag: k.slice(i + 1), face: v.face, sim: v.sim, at: v.at }; })
-            .filter((x) => faceById.has(x.face)).sort((a, b) => b.at - a.at);
-          return sendJSON(res, { enabled: peopleDb.autoMark !== false, total: items.length, items: items.slice(0, 600) });
-        }
-        await requireAdmin(req); const b = await readBody(req);
-        if (b.enabled != null) { peopleDb.autoMark = !!b.enabled; autoMarkKey = ''; await savePeople(); if (b.enabled) setTimeout(() => autoMarkPass().catch(() => {}), 500); return sendJSON(res, { ok: true, enabled: peopleDb.autoMark }); }
-        if (b.undo) { const n = await undoAutoMark(b.undo); return sendJSON(res, { ok: true, undone: n, ...(await listTags()) }); }
-        if (b.ok) {
-          // conferido: sai da lista e o rosto vira referência confirmada
-          for (const { path: p, tag } of b.ok) { const k = `${relOf(resolveSafe(p))}|${tag}`; const m = peopleDb.autoMarked[k]; if (!m) continue; if ((peopleDb.refs[tag] || []).includes(m.face)) delete peopleDb.auto[m.face]; else addRefSmart(tag, [m.face], false, 1); delete peopleDb.autoMarked[k]; }
-          await savePeople(); return sendJSON(res, { ok: true });
-        }
-        throw new HttpError(400, 'Pedido inválido');
-      }
-      case '/api/people/questions': {
-        await requireAdminGet(req);
-        const r = await learnFromTags();
-        // uma pergunta por pessoa (a mais fácil): a resposta costuma resolver os outros vídeos dela sozinha
-        const one = new Map();
-        for (const qq of r.questions) {
-          const k = qq.kind + '|' + qq.tag; const cur = one.get(k);
-          if (!cur) one.set(k, { ...qq, more: 0 });
-          else { cur.more++; if (qq.options.length < cur.options.length) one.set(k, { ...qq, more: cur.more }); }
-        }
-        return sendJSON(res, { learned: r.learned, questions: [...one.values()].slice(0, 100), total: r.questions.length, auto: Object.keys(peopleDb.auto).length, same: sameQuestions() });
-      }
-      case '/api/people/answer': await requireAdmin(req); return sendJSON(res, await answerQuestion(await readBody(req)));
-      case '/api/people/clusters': await requireAdminGet(req); return sendJSON(res, { clusters: faceClusters().slice(0, 400).map(({ _mean, ...c }) => c) });
-      case '/api/people/suggestions': await requireAdminGet(req); return sendJSON(res, { suggestions: await faceSuggestions() });
-      case '/api/people/name': await requireAdmin(req); return sendJSON(res, await nameFaces(await readBody(req)));
-      case '/api/people/ignore': await requireAdmin(req); return sendJSON(res, await ignoreFaces(await readBody(req)));
-      case '/api/people/person': {
-        await requireAdminGet(req);
-        const t = q.get('tag') || '';
-        const ids = (peopleDb.refs[t] || []).filter((id) => faceById.has(id)).slice(0, 60);
-        const bad = protosOf(t).bad;
-        // suspeitos primeiro, para revisar
-        ids.sort((a, b) => (bad.has(b) ? 1 : 0) - (bad.has(a) ? 1 : 0));
-        return sendJSON(res, { tag: t, faces: ids, auto: ids.filter((id) => peopleDb.auto[id]), bad: ids.filter((id) => bad.has(id)), neg: (peopleDb.neg[t] || []).length });
-      }
-      case '/api/people/reject': {
-        // { tag, faces, path }: "não é esta pessoa" — vira exemplo negativo dela (não some para as outras pessoas)
-        await requireAdmin(req); const b = await readBody(req);
-        const t = cleanTagName(b.tag);
-        addNeg(t, b.faces);
-        if (b.path) peopleDb.answered[`${relOf(resolveSafe(b.path))}|${t}`] = 'none';
-        await savePeople(); return sendJSON(res, { ok: true });
-      }
-      case '/api/people/reset-auto': {
-        // { tag, only: 'bad' | 'auto' }: tira os suspeitos, ou tudo que foi aprendido sozinho (e não reaprende)
-        await requireAdmin(req); const b = await readBody(req);
-        const t = cleanTagName(b.tag);
-        const bad = protosOf(t).bad;
-        const drop = (peopleDb.refs[t] || []).filter((id) => (b.only === 'bad' ? bad.has(id) : peopleDb.auto[id]));
-        peopleDb.refs[t] = (peopleDb.refs[t] || []).filter((id) => !drop.includes(id));
-        for (const id of drop) { peopleDb.blocked[`${t}|${id}`] = 1; delete peopleDb.auto[id]; }
-        // respostas automáticas baseadas nesses rostos são refeitas
-        await savePeople(); return sendJSON(res, { ok: true, removed: drop.length });
-      }
-      case '/api/people/unlink': {
-        await requireAdmin(req); const b = await readBody(req);
-        peopleDb.refs[b.tag] = (peopleDb.refs[b.tag] || []).filter((id) => !(b.faces || []).includes(id));
-        // não reaprender este rosto para esta pessoa
-        for (const id of b.faces || []) { peopleDb.blocked[`${b.tag}|${id}`] = 1; delete peopleDb.auto[id]; }
-        addNeg(b.tag, b.faces); // ensina que esse rosto não é a pessoa
-        await savePeople(); return sendJSON(res, { ok: true });
-      }
-      case '/api/people/face': {
-        // de onde veio um rosto: vídeo e momento (para ampliar e abrir o vídeo naquele ponto)
-        await requireAdminGet(req);
-        const f = faceById.get(q.get('id') || '');
-        if (!f) throw new HttpError(404, 'Rosto não encontrado');
-        return sendJSON(res, { id: f.face.id, path: f.path, name: path.posix.basename(f.path), t: f.face.t, score: f.face.score });
+        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, await peopleCall('route', 'automarkList')); }
+        await requireAdmin(req);
+        const r = await peopleCall('route', 'automark', await readBody(req));
+        if (r && r.__tags) { delete r.__tags; return sendJSON(res, { ...r, ...(await listTags()) }); }
+        return sendJSON(res, r);
       }
       case '/api/people/crops': {
         // vários rostos de uma vez (a tela pede em lotes: bem mais rápido que um pedido por rosto)
@@ -3308,17 +2433,14 @@ const server = http.createServer(async (req, res) => {
       case '/api/people/worker.zip': await requireAdminGet(req); return await sendWorkerZip(res);
       case '/api/people/exclude': {
         // GET: listas; POST { path, on, kind }: tira (on=true) ou devolve (on=false) uma pasta da análise
-        // de rosto (kind 'faces') ou da busca pelo nome do arquivo (kind 'names')
-        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, { excluded: peopleDb.excluded, names: peopleDb.nameExcluded, compress: peopleDb.compressExcluded }); }
+        // de rosto (kind 'faces'), da busca pelo nome do arquivo (kind 'names') ou da compressão (kind 'compress')
+        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, { excluded: pstate.excluded, names: pstate.nameExcluded, compress: pstate.compressExcluded }); }
         await requireAdmin(req); const b = await readBody(req);
         const list = b.kind === 'names' ? 'nameExcluded' : b.kind === 'compress' ? 'compressExcluded' : 'excluded';
         const r = relOf(resolveSafe(b.path || ''));
         const st = await statSafe(path.join(ROOT, r));
         if (b.on && (!r || !st || !st.isDirectory())) throw new HttpError(400, r ? 'Pasta não encontrada' : 'Escolha uma pasta');
-        const set = new Set(peopleDb[list]);
-        if (b.on) set.add(r); else set.delete(r);
-        peopleDb[list] = [...set].sort(ptSort);
-        await savePeople();
+        const lists = await peopleCall('setExclude', list, r, !!b.on);
         let cancelled = 0;
         if (list === 'compressExcluded' && b.on) {
           // o que ainda estava na fila dessa pasta sai da fila
@@ -3326,20 +2448,13 @@ const server = http.createServer(async (req, res) => {
           for (const i of db.items) if (i.status === 'queued' && compressExcluded(i.path)) { i.status = 'cancelled'; i.note = 'pasta excluída da compressão'; cancelled++; }
           if (cancelled) await saveCompress(true);
         }
-        return sendJSON(res, { ok: true, excluded: peopleDb.excluded, names: peopleDb.nameExcluded, compress: peopleDb.compressExcluded, cancelled });
+        return sendJSON(res, { ok: true, ...lists, cancelled });
       }
       case '/api/people/name-ignore': {
         // GET: nomes marcados como "não é nome de pessoa"; POST { names: [...], on }: marca/desmarca
-        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, { names: Object.values(peopleDb.nameIgnored).sort(ptSort) }); }
-        await requireAdmin(req); const b = await readBody(req);
-        for (const n of b.names || []) { const k = normName(n).trim(); if (!k) continue; if (b.on === false) delete peopleDb.nameIgnored[k]; else peopleDb.nameIgnored[k] = String(n).slice(0, 80); }
-        await savePeople(); return sendJSON(res, { ok: true });
-      }
-      case '/api/people/name-reject': {
-        // { pairs: [{ path, tag }] }: o nome encontrado neste arquivo não é esta pessoa (não sugerir de novo)
-        await requireAdmin(req); const b = await readBody(req);
-        for (const x of b.pairs || []) peopleDb.nameRejected[`${relOf(resolveSafe(x.path))}|${cleanTagName(x.tag)}`] = 1;
-        await savePeople(); return sendJSON(res, { ok: true });
+        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, { names: Object.values(pstate.nameIgnored).sort(ptSort) }); }
+        await requireAdmin(req);
+        return sendJSON(res, await peopleCall('route', 'nameIgnore', await readBody(req)));
       }
       case '/api/people/alias': {
         // { tag, alias }: outra grafia do nome da pessoa (ex.: erro de digitação nos arquivos)
@@ -3353,9 +2468,8 @@ const server = http.createServer(async (req, res) => {
       }
       case '/api/people/reanalyze': {
         await requireAdmin(req); const b = await readBody(req);
-        for (const p of b.paths || []) { const r = relOf(resolveSafe(p)); fs.rm(videoFile(r), { force: true }, () => {}); indexFaces(r, null); workerFails.delete(r); }
-        if (b.failed) for (const [r, rec] of [...faceVideos]) if (rec.status === 'failed') { fs.rm(videoFile(r), { force: true }, () => {}); indexFaces(r, null); }
-        return sendJSON(res, { ok: true });
+        for (const x of b.paths || []) workerFails.delete(relOf(resolveSafe(x)));
+        return sendJSON(res, await peopleCall('reanalyze', b));
       }
       // ---- ajudante (PC)
       case '/api/worker/hello': { const t = await requireWorker(req); return sendJSON(res, { ok: true, name: t.name }); }
@@ -3436,10 +2550,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+startEngine();
 server.listen(PORT, () => {
   console.log(`Zima Video em http://0.0.0.0:${PORT}  (mídia: ${ROOT}, cache: ${CACHE}, hwaccel: ${HWACCEL})`);
   getIndex().catch((e) => console.warn('[busca] falha ao indexar:', e.message));
-  setTimeout(warmPeople, 5000); // calcula Pessoas logo depois de ligar (a primeira abertura fica rápida)
   loadTags().catch(() => {}); loadLabels().catch(() => {});
   loadViews().catch(() => {});
   adminEnabled().then((on) => console.log(on ? 'Modo administrador: ativado' : 'Modo administrador: sem senha (crie pelo menu ⋮ do app)'));

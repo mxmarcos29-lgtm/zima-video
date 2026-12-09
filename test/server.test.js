@@ -14,13 +14,15 @@ const PORT = 20000 + Math.floor(Math.random() * 20000);
 const AUTH = 'Basic ' + Buffer.from('ana:segredo').toString('base64');
 let srv;
 
-function req(p, { method = 'GET', headers = {}, auth = true } = {}) {
+function req(p, { method = 'GET', headers = {}, auth = true, body } = {}) {
   return new Promise((resolve, reject) => {
+    const data = body !== undefined ? JSON.stringify(body) : null;
+    if (data) { headers = { 'content-type': 'application/json', 'x-zv': '1', ...headers }; method = method === 'GET' ? 'POST' : method; }
     const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method, headers: { ...(auth ? { authorization: AUTH } : {}), ...headers } }, (res) => {
       const chunks = []; res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
     });
-    r.on('error', reject); r.end();
+    r.on('error', reject); if (data) r.write(data); r.end();
   });
 }
 
@@ -32,7 +34,7 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, 'fora.txt'), 'não pode sair da pasta de mídia');
   srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     env: { ...process.env, PORT: String(PORT), MEDIA_ROOT: media, CACHE_DIR: path.join(tmp, 'cache'), DATA_DIR: path.join(tmp, 'data'),
-      AUTH_USER: 'ana', AUTH_PASS: 'segredo', THUMBNAILS: '0', PREVIEWS: '0', PREGEN: 'off' },
+      AUTH_USER: 'ana', AUTH_PASS: 'segredo', ADMIN_PASSWORD: 'adm', THUMBNAILS: '0', PREVIEWS: '0', PREGEN: 'off' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (let i = 0; i < 100; i++) {
@@ -96,4 +98,33 @@ test('URL malformada não derruba o servidor', async () => {
   const r = await req('//%');
   assert.ok(r.status >= 400 || r.status === 200);
   assert.equal((await req('/api/list')).status, 200);
+});
+
+// ---- reconhecimento facial (roda numa thread separada)
+test('Pessoas: a thread responde, devolve erros com o código certo e recebe rostos do ajudante', async () => {
+  const login = await req('/api/admin/login', { body: { password: 'adm' } });
+  assert.equal(login.status, 200);
+  const cookie = login.headers['set-cookie'][0].split(';')[0];
+  const adm = (p, o = {}) => req(p, { ...o, headers: { cookie, ...(o.headers || {}) } });
+  assert.equal((await adm('/api/people/suggestions')).status, 200);
+  assert.equal((await adm('/api/people/face?id=naoexiste')).status, 404);
+  assert.equal((await adm('/api/people/answer', { body: { tag: 'Ninguém', faces: [] } })).status, 404);
+  // um "ajudante" manda um rosto do vídeo
+  const tok = JSON.parse((await adm('/api/people/worker-token', { body: { name: 'teste' } })).body).token;
+  const emb = new Float32Array(512); emb[3] = 1;
+  const face = { emb: Buffer.from(emb.buffer).toString('base64'), t: 1, score: 0.9, n: 1, group: 0, q: 0.8 };
+  const r = await req('/api/worker/result', { auth: false, headers: { authorization: 'Bearer ' + tok }, body: { path: 'Filmes/a.mp4', key: 'k', frames: 10, v: 2, faces: [face], groups: [{ g: 0, tpl: face.emb, q: 0.8, n: 1 }] } });
+  assert.equal(r.status, 200, String(r.body));
+  assert.equal(JSON.parse(r.body).faces, 1);
+  const st = JSON.parse((await adm('/api/people/status')).body);
+  assert.equal(st.analyzed, 1);
+  assert.equal(st.faces, 1);
+  // o rosto vira pessoa: grupo com nome, a tag vai para o vídeo e a pessoa ganha foto
+  const cl = JSON.parse((await adm('/api/people/clusters')).body).clusters;
+  assert.equal(cl.length, 1);
+  const named = JSON.parse((await adm('/api/people/name', { body: { faces: cl[0].faces, name: 'Ana Teste' } })).body);
+  assert.equal(named.tag, 'Ana Teste');
+  assert.equal(named.tags.find((t) => t.name === 'Ana Teste').face, cl[0].faces[0]);
+  const list = JSON.parse((await req('/api/list?path=Filmes')).body).entries;
+  assert.deepEqual(list.find((e) => e.name === 'a.mp4').tags, ['Ana Teste']);
 });
