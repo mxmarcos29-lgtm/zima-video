@@ -658,7 +658,7 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
     (showPath ? `<div class="item-path">&lrm;${esc(dirname(e.path) || 'Início')}&lrm;</div>` : '') +
     `<div class="item-meta">${esc(meta.join(' · '))}</div>` +
     (resumeTxt ? `<div class="item-resume">${esc(resumeTxt)}</div>` : '') +
-    `</div><button class="icon-btn item-more" aria-label="Mais opções">${icon('more')}</button>`;
+    `</div><button class="icon-btn item-more" aria-label="Mais opções"><i class="dots"></i></button>`; // pontos em CSS: um ícone SVG por item deixava a rolagem lenta
   const img = $('img', li);
   if (img) {
     if (e.type === 'image') loadThumb(img, e.path, e.mtime, 240);
