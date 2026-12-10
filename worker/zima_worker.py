@@ -146,6 +146,26 @@ def crop_jpg(crop):
     return cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
 
 
+FRAME_MAX = 720       # quadro inteiro (para ampliar o rosto no app): lado maior em pixels
+
+
+def frame_jpg(img):
+    """O quadro inteiro, pequeno (~40 KB), para o app mostrar o momento em que o rosto apareceu sem o NAS
+    precisar decodificar o vídeo (num NAS isso leva de segundos a mais de um minuto em vídeos 4K)."""
+    if img is None:
+        return None
+    h, w = img.shape[:2]
+    k = min(1.0, FRAME_MAX / float(max(h, w)))
+    small = cv2.resize(img, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA) if k < 1 else img
+    return cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 72])[1].tobytes()
+
+
+def norm_box(box, img):
+    """Caixa do rosto em frações do quadro (0..1): o app desenha a marcação em qualquer tamanho."""
+    h, w = img.shape[:2]
+    return [round(max(0.0, min(1.0, float(v) / (w if i % 2 == 0 else h))), 4) for i, v in enumerate(box)]
+
+
 _mem_check = [0.0, False]
 def mem_tight():
     """True quando a memória do PC está quase cheia (o ajudante se segura para não deixar o PC lento)."""
@@ -166,6 +186,7 @@ def api(cfg, method, path, **kw):
     headers['Authorization'] = 'Bearer ' + cfg['token']
     headers['X-Worker-Info'] = cfg.get('_info', '')
     headers['X-Worker-V'] = str(ANALYSIS_VERSION)
+    headers['X-Worker-Frames'] = '1'   # sabe buscar quadros de rostos já analisados (para ampliar no app)
     r = SESSION.request(method, cfg['server'] + path, headers=headers, timeout=kw.pop('timeout', 60), **kw)
     if r.status_code >= 400:
         try:
@@ -433,12 +454,58 @@ class Helper:
                 out.append((round(t + i * BURST_GAP, 2), img))
         return out
 
+    def _grab_exact(self, url, t):
+        """Um quadro no momento exato t (decodifica a partir do quadro-chave anterior; no PC é rápido)."""
+        base = [self.ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error',
+                '-headers', f'Authorization: Bearer {self.cfg["token"]}\r\n']
+        tail = ['-threads', '2', '-ss', f'{max(0.0, t):.2f}', '-i', url, '-frames:v', '1',
+                '-vf', "scale='min(1600,iw)':-2", '-f', 'image2pipe', '-vcodec', 'bmp', '-']
+        frames = []
+        if self.hwdec:
+            frames = split_bmps(self._ffmpeg(base + ['-hwaccel', 'auto'] + tail))
+        if not frames:
+            frames = split_bmps(self._ffmpeg(base + tail))
+        if not frames:
+            return None
+        return cv2.imdecode(np.frombuffer(frames[0], np.uint8), cv2.IMREAD_COLOR)
+
+    def grab_frames(self, job):
+        """Quadros de rostos analisados antes desta versão: o app mostra o momento do rosto na hora ao ampliar.
+        Confere qual rosto do quadro é o pedido (pela assinatura) para marcar onde ele está."""
+        url = urljoin(self.cfg['server'] + '/', job['url'].lstrip('/'))
+        out = []
+        for f in job['frames']:
+            self._wait_if_paused()
+            tb = time.time()
+            img = self._grab_exact(url, float(f.get('t') or 0))
+            if img is None:
+                out.append({'id': f['id'], 'ok': False}); continue
+            fb = None
+            try:
+                want = np.frombuffer(base64.b64decode(f['emb']), dtype='<f4') if f.get('emb') else None
+                if want is not None and want.size == 512:
+                    dets = self.eng.analyze_many([img], flip=False)[0]
+                    best, bv = None, 0.3
+                    for d in dets:
+                        v = float(np.dot(d['emb'], want))
+                        if v > bv:
+                            best, bv = d, v
+                    if best is not None:
+                        fb = norm_box(best['box'], img)
+            except Exception:
+                fb = None
+            jpg = frame_jpg(img)
+            out.append({'id': f['id'], 'ok': True, 'fb': fb, 'jpg': base64.b64encode(jpg).decode()})
+            self._breathe(time.time() - tb)
+        return {'path': job['path'], 'frames': out}
+
     def analyze(self, job):
         url = urljoin(self.cfg['server'] + '/', job['url'].lstrip('/'))
         # com placa de vídeo sobra fôlego: mais pontos por vídeo (acha quem aparece pouco)
         times = sample_times(job.get('duration') or 0, self.cfg.get('frames', 64 if self.eng.gpu else 30), 5 if self.eng.gpu else 8)
         t0 = time.time()
         faces = []    # todas as detecções: {t, frame, box, emb, q, score, crop}
+        frame_imgs = {}  # número do quadro -> JPEG pequeno do quadro inteiro (só os que têm rosto)
         nframes = 0; fid = 0
         tracks = []   # listas de índices em faces (o mesmo rosto em quadros seguidos)
         # linha de produção: vários ffmpeg leem os próximos trechos ENQUANTO a placa analisa o trecho atual
@@ -461,10 +528,12 @@ class Helper:
                 for (t, img), dets in zip(burst, found):
                     nframes += 1; fid += 1
                     cur = []
+                    if dets:
+                        frame_imgs[fid] = frame_jpg(img)
                     for f in dets:
                         k = len(faces)
                         faces.append({'t': t, 'frame': fid, 'box': f['box'], 'emb': f['emb'], 'q': f['q'], 'score': f['score'],
-                                      'crop': crop_jpg(face_crop(img, f['box']))})
+                                      'fb': norm_box(f['box'], img), 'crop': crop_jpg(face_crop(img, f['box']))})
                         cur.append(k)
                     # liga cada rosto ao do quadro anterior que está no mesmo lugar e parece com ele
                     used = set(); now = []
@@ -504,14 +573,19 @@ class Helper:
                 seen.add(tk); reps.append(f)
                 if len(reps) >= REPS_PER_PERSON:
                     break
-            for r in reps:
+            for ri, r in enumerate(reps):
                 jpg = r['crop'] or b''
-                out.append({
+                item = {
                     't': round(r['t'], 2), 'score': round(r['score'], 3), 'q': r['q'], 'n': len(members), 'group': gi,
                     'box': [round(float(v), 1) for v in r['box']],
                     'emb': base64.b64encode(r['emb'].astype('<f4').tobytes()).decode(),
                     'crop': base64.b64encode(jpg).decode() if jpg else None,
-                })
+                }
+                # o quadro inteiro vai só com o melhor rosto de cada pessoa (os outros usam o mesmo ao ampliar)
+                fj = frame_imgs.get(r['frame']) if ri == 0 else None
+                if fj:
+                    item['frame'] = base64.b64encode(fj).decode(); item['fb'] = r['fb']
+                out.append(item)
             meta.append({'g': gi, 'tpl': base64.b64encode(g['tpl'].astype('<f4').tobytes()).decode(),
                          'q': round(g['q'], 3), 'n': len(members), 'tracks': g['ntracks'], 'co': g['co']})
         return {'path': job['path'], 'key': job['key'], 'frames': nframes, 'faces': out, 'groups': meta, 'v': ANALYSIS_VERSION,
@@ -561,6 +635,18 @@ class Helper:
                     if job.get('busy'):
                         self.say(f'O NAS está ocupado lendo os arquivos (disco lento ou acordando). Nova tentativa em {job.get("wait", 15)}s.')
                     self._sleep(job.get('wait', 60)); continue
+                if job.get('frames'):
+                    # quadros de rostos antigos (para ampliar no app): trabalho curto, sem descanso entre um e outro
+                    self.emit('state', {'state': 'working', 'path': job['path']})
+                    try:
+                        res = self.grab_frames(job)
+                        api(self.cfg, 'POST', '/api/worker/frames', json=res, timeout=120)
+                    except Stopped:
+                        raise
+                    except Exception as e:
+                        self.say(f'Quadros de {os.path.basename(job["path"])}: {readable_error(e)}')
+                        self._sleep(10)
+                    continue
                 self.current = job['path']
                 self.emit('state', {'state': 'working', 'path': job['path']})
                 try:

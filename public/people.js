@@ -302,11 +302,41 @@ const People = (() => {
     });
   }
 
+  // nome que se repete nos arquivos + rosto que aparece na maioria desses vídeos
+  function nameQuestionCard(q) {
+    const card = el('div', 'pp-q');
+    const o = q.options[0];
+    const title = q.kind === 'alias' ? `“${esc(q.tag)}” é outro nome de ${Tags.chip(q.person)}?` : `Este rosto é “${esc(q.tag)}”?`;
+    card.innerHTML = `<div class="pp-q-h">${title}</div><div class="pp-note">${esc(q.reason)}</div>`;
+    const opts = el('div', 'pp-q-opts');
+    const b = el('button', 'pp-q-opt');
+    b.innerHTML = `<div class="pp-faces">${o.faces.map((id) => `<img data-crop="${id}" alt="" loading="lazy">`).join('')}</div><span>${q.kind === 'alias' ? `Sim, “${esc(q.tag)}” é ${esc(q.person)}` : `Sim, é ${esc(q.tag)}`}</span><small>${q.kind === 'alias' ? 'o nome vira apelido e os arquivos passam a ser encontrados' : `cria a pessoa e marca os ${o.n} vídeo(s) em que o rosto aparece`}</small>`;
+    const zb = el('span', 'pp-zoom', icon('search')); zb.title = 'Ampliar / conferir no vídeo';
+    zb.onclick = (ev) => { ev.stopPropagation(); zoom(o.all.slice(0, 30), 0); };
+    b.appendChild(zb);
+    const done = (r, msg) => { if (r && r.tags) Tags.apply(r); toast(msg); refresh(); };
+    const fail = (e) => { card.classList.remove('pp-gone'); toast(e.message); };
+    b.onclick = () => {
+      card.classList.add('pp-gone');
+      if (q.kind === 'alias') apiPost('people/alias', null, { tag: q.person, alias: q.tag, person: true }).then((r) => done(r, `“${q.tag}” agora também encontra ${q.person}`), fail);
+      else apiPost('people/name', null, { faces: o.all, name: q.tag, apply: true }).then((r) => done(r, `“${r.tag}” criada e marcada nos vídeos`), fail);
+    };
+    opts.appendChild(b); card.appendChild(opts);
+    const acts = el('div', 'pp-actions');
+    const no = el('button', 'btn', q.kind === 'alias' ? 'Não, é outra pessoa' : 'Não é este rosto');
+    no.onclick = () => { card.classList.add('pp-gone'); apiPost('people/name-noface', null, { name: q.tag }).then(() => refresh(), fail); };
+    const notName = el('button', 'btn', 'Não é nome de pessoa');
+    notName.onclick = () => { card.classList.add('pp-gone'); apiPost('people/name-ignore', null, { names: [q.tag] }).then(() => refresh(), fail); };
+    const open1 = el('button', 'btn', `${icon('play')}Ver o vídeo`); open1.onclick = () => playFace(o.faces[0], q);
+    acts.append(no, notName, open1); card.appendChild(acts);
+    return card;
+  }
   function questionsSection(qd) {
     const sec = el('section', 'pp-sec pp-qs');
     sec.appendChild(el('h2', '', `Perguntas <small>${qd.total}</small>`));
-    sec.appendChild(el('div', 'pp-note', 'Cruzei as pessoas que os vídeos já têm (manuais ou pelo nome do arquivo) com os rostos encontrados. Onde não tive certeza, preciso da sua ajuda — cada resposta ensina e costuma resolver vários vídeos de uma vez.'));
+    sec.appendChild(el('div', 'pp-note', 'Cruzei as pessoas que os vídeos já têm (manuais ou pelo nome do arquivo) e os nomes que se repetem nos arquivos com os rostos encontrados. Onde não tive certeza, preciso da sua ajuda — cada resposta ensina e costuma resolver vários vídeos de uma vez.'));
     for (const q of qd.questions) {
+      if (q.kind === 'isname' || q.kind === 'alias') { sec.appendChild(nameQuestionCard(q)); continue; }
       const card = el('div', 'pp-q');
       const title = q.kind === 'isperson'
         ? `“${esc(q.tag)}” é uma pessoa? É este rosto?`
@@ -355,17 +385,29 @@ const People = (() => {
     const it = f || fallback; if (!it) return;
     P.open({ path: it.path, name: it.name, type: 'video' }, { from: f ? Math.max(0, f.t - 2) : null });
   }
-  // quadro grande: o servidor pode responder "ainda gerando" (imagem 1×1); tenta de novo até ficar pronto
-  function loadFrame(img, f, token) {
+  // Quadro grande do momento do rosto. O ajudante do PC manda o quadro junto com o rosto: abre na hora.
+  // Rostos analisados antes disso: o NAS mostra o quadro-chave mais próximo (rápido, aproximado) e o ajudante,
+  // se estiver ligado, busca o quadro exato — ele substitui o aproximado assim que chega.
+  function loadFrame(img, f, token, onReady) {
     let n = 0;
-    const url = `/api/thumb?${qs({ path: f.path, t: f.t.toFixed(1), w: 1280, exact: 1 })}`;
+    const url = f.frame ? `/api/people/frame?${qs({ id: f.frame })}` : `/api/thumb?${qs({ path: f.path, t: f.t.toFixed(1), w: 1280, exact: 1 })}`;
     img.onload = () => {
       if (img.dataset.token !== token) return;
-      if (img.naturalWidth <= 1) { if (++n < 40) setTimeout(() => { if (img.dataset.token === token) img.src = `${url}&r=${n}`; }, Math.min(1500, 250 * n)); return; }
-      img.classList.add('ok');
+      // "ainda gerando" (imagem 1×1): tenta de novo a cada meio segundo por até 1 minuto
+      if (img.naturalWidth <= 1) { if (++n < 120) setTimeout(() => { if (img.dataset.token === token) img.src = `${url}&r=${n}`; }, 500); return; }
+      img.classList.add('ok'); if (onReady) onReady();
     };
-    img.onerror = () => { if (img.dataset.token === token) img.closest('.fz').classList.add('noframe'); };
+    img.onerror = () => { if (img.dataset.token === token && !img.classList.contains('ok')) img.closest('.fz').classList.add('noframe'); };
     img.src = url;
+  }
+  // marca onde está o rosto no quadro (frações do quadro → posição na tela)
+  function placeBox(fzEl) {
+    const img = $('.fz-frame', fzEl); const box = $('.fz-box', fzEl); const fb = fzEl._fb;
+    if (!fb || !img.classList.contains('ok') || !img.offsetWidth) { box.classList.add('hidden'); return; }
+    const pad = 0.12; const w = fb[2] - fb[0]; const h = fb[3] - fb[1];
+    const x0 = Math.max(0, fb[0] - w * pad); const y0 = Math.max(0, fb[1] - h * pad); const x1 = Math.min(1, fb[2] + w * pad); const y1 = Math.min(1, fb[3] + h * pad);
+    Object.assign(box.style, { left: `${img.offsetLeft + x0 * img.offsetWidth}px`, top: `${img.offsetTop + y0 * img.offsetHeight}px`, width: `${(x1 - x0) * img.offsetWidth}px`, height: `${(y1 - y0) * img.offsetHeight}px` });
+    box.classList.remove('hidden');
   }
   let fz = null;
   function zoom(ids, start = 0, action = null) {
@@ -375,7 +417,7 @@ const People = (() => {
       fz = el('div', 'fz hidden');
       fz.innerHTML = `
         <div class="fz-top"><button class="icon-btn fz-x" aria-label="Fechar">${icon('close')}</button><div class="fz-t"><div class="fz-n"></div><div class="fz-s"></div></div><span class="fz-c"></span></div>
-        <div class="fz-stage"><img class="fz-frame" alt=""><img class="fz-crop" alt=""><div class="spinner fz-spin"></div>
+        <div class="fz-stage"><img class="fz-frame" alt=""><img class="fz-crop" alt=""><div class="fz-box hidden"></div><div class="spinner fz-spin"></div>
           <button class="icon-btn fz-prev" aria-label="Anterior">${icon('back')}</button><button class="icon-btn fz-next" aria-label="Próximo">${icon('right')}</button></div>
         <div class="fz-bar"></div>`;
       document.body.appendChild(fz);
@@ -385,6 +427,7 @@ const People = (() => {
       let sx = null;
       fz.addEventListener('pointerdown', (ev) => { sx = ev.clientX; });
       fz.addEventListener('pointerup', (ev) => { if (sx == null) return; const d = ev.clientX - sx; sx = null; if (Math.abs(d) > 60) fz._go(d < 0 ? 1 : -1); });
+      window.addEventListener('resize', () => { if (fz && !fz.classList.contains('hidden')) placeBox(fz); });
       document.addEventListener('keydown', (ev) => {
         if (!fz || fz.classList.contains('hidden')) return;
         if (ev.key === 'ArrowRight') fz._go(1); else if (ev.key === 'ArrowLeft') fz._go(-1);
@@ -401,12 +444,42 @@ const People = (() => {
       $('.fz-next', fz).classList.toggle('hidden', i >= ids.length - 1);
       $('.fz-n', fz).textContent = ''; $('.fz-s', fz).textContent = '';
       const bar = $('.fz-bar', fz); bar.innerHTML = '';
-      const f = await infoOf(id);
+      fz._fb = null; placeBox(fz);
+      let f = await infoOf(id);
       if (frame.dataset.token !== token) return;
       if (!f) { fz.classList.add('noframe'); return; }
       $('.fz-n', fz).textContent = stripExt(f.name);
-      $('.fz-s', fz).textContent = `rosto encontrado em ${fmtTime(f.t)}`;
-      loadFrame(frame, f, token);
+      const sub = (x) => {
+        $('.fz-s', fz).textContent = x.frame && !x.own && x.ft != null ? `rosto encontrado em ${fmtTime(x.t)} · quadro da mesma pessoa em ${fmtTime(x.ft)}`
+          : x.frame ? `rosto encontrado em ${fmtTime(x.t)}` : `rosto encontrado em ${fmtTime(x.t)} · quadro aproximado${x.helper ? ' (buscando o exato no PC…)' : ''}`;
+      };
+      if (!f.frame) {
+        // sem quadro guardado: pede ao ajudante (este rosto e os vizinhos da lista) e mostra o aproximado do NAS
+        const also = [ids[i + 1], ids[i - 1], ids[i + 2]].filter(Boolean).join(',');
+        const w = await api('people/face', { id, want: 1, also }).catch(() => null);
+        if (frame.dataset.token !== token) return;
+        if (w) { f = w; if (w.frame) faceInfo.set(id, Promise.resolve(w)); }
+      }
+      sub(f);
+      fz._fb = f.frame ? f.fb : null;
+      loadFrame(frame, f, token, () => placeBox(fz));
+      if (!f.frame && f.helper) {
+        // espera o quadro exato do ajudante (até 90 s, enquanto este rosto estiver na tela)
+        const until = Date.now() + 90000;
+        const poll = async () => {
+          if (frame.dataset.token !== token || fz.classList.contains('hidden') || Date.now() > until) return;
+          const x = await api('people/face', { id }).catch(() => null);
+          if (frame.dataset.token !== token) return;
+          if (x && x.frame) {
+            faceInfo.set(id, Promise.resolve(x));
+            const pre = new Image(); pre.onload = () => { if (frame.dataset.token !== token) return; fz._fb = x.fb; frame.src = pre.src; sub(x); placeBox(fz); };
+            pre.src = `/api/people/frame?${qs({ id: x.frame })}`;
+            return;
+          }
+          setTimeout(poll, 2000);
+        };
+        setTimeout(poll, 2000);
+      }
       const pl = el('button', 'btn primary', `${icon('play')}Ver no vídeo neste momento`);
       // fecha a ampliação (e a janela de baixo, se houver) e abre o vídeo; ao sair do vídeo, a tela Pessoas continua aqui
       pl.onclick = () => { closeLayer('facezoom'); whenHistoryIdle(() => { Sheet.close(); whenHistoryIdle(() => playFace(id)); }); };
@@ -568,17 +641,31 @@ const People = (() => {
       s1.appendChild(el('h2', '', `Encontrados${r.suggestions.length ? ` <small>${r.suggestions.length}</small>` : ''}`));
       if (!r.suggestions.length) s1.appendChild(el('div', 'pp-note', persons().length ? 'Nenhum arquivo novo com o nome das pessoas cadastradas.' : 'Nenhuma pessoa cadastrada ainda. Crie abaixo a partir dos nomes repetidos, ou marque uma tag como pessoa (⋮ ao lado da tag).'));
       else {
-        const sel = new Set(r.suggestions.map((_, i) => i));
+        // o rosto da pessoa aparece no vídeo? os que claramente não têm o rosto dela já vêm desmarcados
+        const sel = new Set(r.suggestions.map((x, i) => (x.face === 'nao' || x.face === 'sem' ? -1 : i)).filter((i) => i >= 0));
+        const conf = r.suggestions.map((x, i) => (x.face === 'sim' ? i : -1)).filter((i) => i >= 0);
+        const nNo = r.suggestions.filter((x) => x.face === 'nao' || x.face === 'sem').length;
+        if (conf.length || nNo) {
+          s1.appendChild(el('div', 'pp-note', `Cruzei com os rostos: ${conf.length ? `<b>${conf.length}</b> arquivo(s) têm o rosto da pessoa` : ''}${conf.length && nNo ? ' · ' : ''}${nNo ? `<b>${nNo}</b> não têm (vieram desmarcados)` : ''}. Os vídeos ainda não analisados ficam marcados.`));
+        }
         const byTag = {};
         r.suggestions.forEach((x, i) => { (byTag[x.tag] = byTag[x.tag] || []).push([x, i]); });
         const ap = el('button', 'btn primary pp-applyall', '');
         const upd = () => { ap.textContent = `Aplicar selecionados (${sel.size})`; ap.disabled = !sel.size; };
         s1.appendChild(ap);
+        if (conf.length) {
+          const ac = el('button', 'btn pp-applyall', `${icon('check')}Aplicar só os confirmados pelo rosto (${conf.length})`);
+          ac.onclick = async () => { const res = await apiPost('people/apply', null, { pairs: conf.map((i) => r.suggestions[i]) }); Tags.apply(res); toast(`${res.applied} arquivo(s) marcados`); run(); };
+          s1.appendChild(ac);
+        }
         for (const [tag, list] of Object.entries(byTag)) {
           s1.appendChild(el('div', 'pp-tagh', `${Tags.chip(tag)} <small>${list.length} arquivo(s)</small>`));
           for (const [x, i] of list) {
             const row = el('div', 'pp-namerow');
-            row.innerHTML = `<input type="checkbox" checked><span>${highlightName(x.name, x.match)}</span><small>${esc(dirname(x.path))}</small>`;
+            const badge = x.face === 'sim' ? '<span class="pd-conf alta" title="o rosto da pessoa foi encontrado neste vídeo">rosto confere</span>'
+              : x.face === 'nao' ? '<span class="pd-conf sus" title="o vídeo foi analisado e o rosto da pessoa não apareceu">rosto não aparece</span>'
+                : x.face === 'sem' ? '<span class="pd-conf" title="o vídeo foi analisado e não tem rostos">sem rostos</span>' : '';
+            row.innerHTML = `<input type="checkbox"${sel.has(i) ? ' checked' : ''}><span>${highlightName(x.name, x.match)} ${badge}</span><small>${esc(dirname(x.path))}</small>`;
             $('input', row).onchange = (e) => { if (e.target.checked) sel.add(i); else sel.delete(i); upd(); };
             row.onclick = (e) => { if (e.target.closest('input, button')) return; const c = $('input', row); c.checked = !c.checked; c.onchange({ target: c }); };
             const no = el('button', 'icon-btn pp-no', icon('close')); no.title = `Não é ${tag} (não sugerir de novo)`;
@@ -623,9 +710,25 @@ const People = (() => {
       for (const n of r.names) {
         const row = el('div', 'pp-cand');
         const vars = n.variants.length ? `<div class="pp-var">Também escrito: ${n.variants.map((v) => `<b>${esc(v.name)}</b> (${v.files})`).join(', ')} — provável erro de digitação</div>` : '';
-        row.innerHTML = `<div><b>${esc(n.name)}</b> <small>em ${n.files} arquivos</small>${vars}<div class="pp-sample">${n.sample.map(esc).join(' · ')}</div></div>`;
+        const fe = n.face && n.face.faces ? n.face : null;
+        const faceInfo = fe ? `<div class="pp-namefaces"><div class="pp-faces">${fe.faces.map((id) => `<img data-crop="${id}" alt="" loading="lazy">`).join('')}</div><small>${fe.known ? `rosto em comum dos vídeos: já é <b>${esc(fe.known)}</b>` : `rosto que aparece em ${fe.seen} de ${fe.sample} vídeo(s) analisados com esse nome`}</small></div>` : '';
+        row.innerHTML = `<div><b>${esc(n.name)}</b> <small>em ${n.files} arquivos</small>${vars}<div class="pp-sample">${n.sample.map(esc).join(' · ')}</div>${faceInfo}</div>`;
+        if (fe) $('.pp-namefaces .pp-faces', row).onclick = () => zoom(fe.all.slice(0, 30), 0);
         const bx = el('div', 'pp-cand-b');
-        const mk = el('button', 'btn primary', 'Criar pessoa');
+        if (fe && fe.known) {
+          const al = el('button', 'btn primary', `É ${esc(fe.known)}`); al.title = `“${n.name}” vira apelido de ${fe.known}`;
+          al.onclick = async () => { const res = await apiPost('people/alias', null, { tag: fe.known, alias: n.name, person: true }); Tags.apply(res); toast(`“${n.name}” agora também encontra ${fe.known}`); run(); };
+          bx.appendChild(al);
+        } else if (fe) {
+          const mf = el('button', 'btn primary', `${icon('person')}Criar com este rosto`); mf.title = `Cria a pessoa e marca os ${fe.videos} vídeo(s) em que o rosto aparece`;
+          mf.onclick = async () => {
+            const t = await apiPost('people/name', null, { faces: fe.all, name: n.name, apply: true });
+            if (n.variants.length) await apiPost('tags', { action: 'edit' }, { name: t.tag, aliases: n.variants.map((v) => v.name) }).then((x) => Tags.apply(x)); else Tags.apply(t);
+            toast(`“${t.tag}” criada e marcada em ${fe.videos} vídeo(s)`); run();
+          };
+          bx.appendChild(mf);
+        }
+        const mk = el('button', fe ? 'btn' : 'btn primary', fe ? 'Criar sem rosto' : 'Criar pessoa');
         mk.onclick = async () => {
           const t = await apiPost('people/name', null, { faces: [], name: n.name, apply: false });
           if (n.variants.length) await apiPost('tags', { action: 'edit' }, { name: t.tag, aliases: n.variants.map((v) => v.name) }).then((x) => Tags.apply(x));

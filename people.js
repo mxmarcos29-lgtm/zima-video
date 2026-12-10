@@ -13,7 +13,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const {
-  sha1, HttpError, pathHelpers, saveJSON, TAG_COLORS, ptSort, cleanTagName, findTag, normName, rpc,
+  sha1, HttpError, pathHelpers, saveJSON, TAG_COLORS, ptSort, cleanTagName, findTag, normName, NAME_STOP, rpc,
 } = require('./common');
 
 const ROOT = workerData.root;
@@ -44,10 +44,12 @@ const FACE_MATCH = 0.42;   // semelhança mínima para sugerir uma pessoa (ArcFa
 const FACE_CLUSTER = 0.5;  // semelhança mínima para juntar rostos sem nome no mesmo grupo
 fs.mkdirSync(path.join(PEOPLE_DIR, 'v'), { recursive: true });
 fs.mkdirSync(path.join(PEOPLE_DIR, 'c'), { recursive: true });
+fs.mkdirSync(path.join(PEOPLE_DIR, 'f'), { recursive: true });
 
 const faceVideos = new Map(); // path -> { key, at, frames, faces: [{ id, t, score, n, emb: Float32Array }] }
 const faceById = new Map();   // id -> { path, face }
-let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [], autoMarked: {}, autoMark: true };
+let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [], autoMarked: {}, autoMark: true, nameNoFace: {} };
+// nameNoFace: chave do nome -> 1 (o usuário disse que o rosto em comum dos vídeos com esse nome não é a pessoa)
 // autoMarked: 'caminho|pessoa' -> { at, face, sim } (vídeos marcados sozinhos, com muita certeza; dá para desfazer);
 // autoMark: liga/desliga a marcação automática
 // nameExcluded: pastas fora da busca pelo nome do arquivo; nameIgnored: chave do nome -> nome ("não é nome de pessoa");
@@ -74,7 +76,8 @@ const videoFile = (rel) => path.join(PEOPLE_DIR, 'v', sha1(rel).slice(0, 2), sha
 class Face {
   #q; #s;
   constructor(o) {
-    for (const k of ['id', 't', 'score', 'n', 'g', 'q']) if (o[k] !== undefined) this[k] = o[k];
+    // fr: tem o quadro inteiro guardado (fb: onde está o rosto nele, em frações); nf: não deu para pegar o quadro
+    for (const k of ['id', 't', 'score', 'n', 'g', 'q', 'fr', 'fb', 'nf']) if (o[k] !== undefined) this[k] = o[k];
     this.emb = o.emb;
   }
   set emb(e) {
@@ -86,7 +89,7 @@ class Face {
   get emb() { const q = this.#q; const k = 1 / this.#s; const e = new Float32Array(q.length); for (let i = 0; i < q.length; i++) e[i] = q[i] * k; return e; }
   // semelhança direta (sem montar a assinatura completa) com uma assinatura em 32 bits
   dotWith(v) { const q = this.#q; let s = 0; for (let i = 0; i < q.length; i++) s += q[i] * v[i]; return s / this.#s; }
-  toJSON() { return { id: this.id, t: this.t, score: this.score, n: this.n, g: this.g, q: this.q }; }
+  toJSON() { return { id: this.id, t: this.t, score: this.score, n: this.n, g: this.g, q: this.q, fr: this.fr, fb: this.fb, nf: this.nf }; }
 }
 const toFace = (f) => (f instanceof Face ? f : new Face(f));
 
@@ -113,7 +116,7 @@ function indexFaces(rel, rec) {
       }
     }
   } catch { /* sem dados */ }
-  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [], autoMarked: j.autoMarked || {}, autoMark: j.autoMark !== false }; } catch { /* vazio */ }
+  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [], autoMarked: j.autoMarked || {}, autoMark: j.autoMark !== false, nameNoFace: j.nameNoFace || {} }; } catch { /* vazio */ }
 })();
 async function saveFaceVideo(rel, rec) {
   const file = videoFile(rel);
@@ -314,8 +317,9 @@ const allIgnored = (row) => row.ids.every((id) => peopleDb.ignored[id]);
 // Pistas que valem para o vídeo inteiro:
 //  - cada pessoa aparece no máximo UMA vez por vídeo (o ajudante já juntou as aparições dela);
 //  - pessoas diferentes do mesmo vídeo nunca são a mesma pessoa;
-//  - o nome de uma pessoa no nome do arquivo deixa o reconhecimento dela um pouco menos exigente ali.
+//  - o nome de uma pessoa no nome do arquivo (ou da pasta) deixa o reconhecimento dela um pouco menos exigente ali.
 let nameHitCache = { key: '', map: new Map() };
+const nameExcludedRel = (rel) => peopleDb.nameExcluded.some((x) => rel === x || rel.startsWith(x + '/'));
 function nameHits(rel) {
   const key = `${tagVer}`;
   if (nameHitCache.key !== key) nameHitCache = { key, map: new Map(), pats: null };
@@ -326,7 +330,8 @@ function nameHits(rel) {
       .map(([t, v]) => ({ t, pats: [t, ...(v.aliases || [])].map((x) => normName(x)).filter((x) => x.trim().length >= 3) }));
   }
   if (!c.map.has(rel)) {
-    const n = normName(path.posix.basename(rel));
+    // nome do arquivo e das pastas (ex.: "Família/Ana Souza/praia.mp4"), fora das pastas excluídas da busca por nome
+    const n = nameExcludedRel(rel) ? '' : normName(rel.replace(/\//g, ' '));
     c.map.set(rel, new Set(c.pats.filter((p) => p.pats.some((x) => n.includes(x))).map((p) => p.t)));
   }
   return c.map.get(rel);
@@ -733,6 +738,19 @@ async function learnFromTags() {
     if (faceExcluded(rel) || !faceVideos.has(rel)) continue;
     for (const t of list) if (db.tags[t]) (byTag[t] = byTag[t] || []).push(rel);
   }
+  // vídeos com o nome da pessoa no arquivo/pasta mas ainda sem a tag: também ensinam como ela é (só quando o
+  // mesmo rosto se repete; nunca viram pergunta). Filtro inicial: quem cadastra uma pessoa já ganha os rostos dela.
+  const byNameOnly = new Map(); // tag -> Set(rel)
+  for (const rel of faceVideos.keys()) {
+    if (faceExcluded(rel) || inCacheRel(rel)) continue;
+    for (const t of nameHits(rel)) {
+      if (!db.tags[t] || (db.items[rel] || []).includes(t) || peopleDb.nameRejected[`${rel}|${t}`] || peopleDb.answered[`${rel}|${t}`] === 'none') continue;
+      if (!byNameOnly.has(t)) byNameOnly.set(t, new Set());
+      byNameOnly.get(t).add(rel);
+    }
+  }
+  // os marcados por último: a amostra de cada pessoa (os últimos LEARN_SAMPLE) prefere os vídeos com a tag
+  for (const [t, set] of byNameOnly) byTag[t] = [...set, ...(byTag[t] || [])];
   const learned = []; const questions = [];
   const addRefs = (tag, g, max) => addRefSmart(tag, g.ids, true, max);
   const persons = Object.keys(byTag).filter((t) => db.tags[t].person);
@@ -746,6 +764,7 @@ async function learnFromTags() {
       const others = known.filter((t) => t !== tag);
       const mineKnown = known.includes(tag);
       let support = null;
+      const onlyName = byNameOnly.get(tag);
       for (const rel of vids) {
         if (peopleDb.answered[`${rel}|${tag}`]) continue; // usuário já respondeu
         // tira rostos que são claramente de outra pessoa conhecida ou que o usuário disse não ser esta
@@ -779,7 +798,7 @@ async function learnFromTags() {
           : sup[top] >= 2 && sup[top] > (second != null ? sup[second] : -1) * 2;
         if (sure && pass === 0) {
           if (addRefs(tag, cand[top], 2)) learned.push({ tag, path: rel });
-        } else if (!sure && pass === 1) {
+        } else if (!sure && pass === 1 && !(onlyName && onlyName.has(rel))) {
           questions.push({
             kind: 'who', tag, path: rel, name: path.posix.basename(rel),
             reason: cand.length > 1 ? `Há ${cand.length} pessoas neste vídeo e não sei qual é ${tag}` : `Não tenho certeza se este rosto é ${tag}`,
@@ -792,7 +811,7 @@ async function learnFromTags() {
   // tags comuns cujos vídeos têm sempre o mesmo rosto: talvez seja uma pessoa
   const known = refTags();
   for (const [tag, vids0] of Object.entries(byTag)) {
-    if (db.tags[tag].person || peopleDb.notPerson[tag]) continue;
+    if (db.tags[tag].person || peopleDb.notPerson[tag] || byNameOnly.has(tag)) continue;
     const vids = vids0.filter((r) => rowsOf(r).length).slice(-LEARN_SAMPLE);
     if (vids.length < 3) continue;
     const support = supportFor(tag, vids);
@@ -809,11 +828,94 @@ async function learnFromTags() {
       questions.push({ kind: 'isperson', tag, path: best.rel, name: path.posix.basename(best.rel), reason: `O mesmo rosto aparece em ${best.c} de ${vids.length} vídeos com a tag “${tag}”`, options: [{ faces: best.g.ids.slice(0, 4), all: best.g.ids, n: best.g.n, seen: best.c }] });
     }
   }
+  // nomes que se repetem nos arquivos e ainda não são pessoas: o rosto em comum desses vídeos
+  try { for (const q of nameQuestions(db)) questions.push(q); } catch (e) { console.error('nomes x rostos', e); }
   if (learned.length) await savePeople();
   learnLast = { at: Date.now(), learned: learned.length, questions };
   learnKey = `${faceVer}|${peopleVer}|${tagVer}`;
   return learnLast;
 }
+// ===================================================================== nomes nos arquivos x rostos
+// Um nome que se repete no nome de vários vídeos (ex.: "Maria Souza") e um rosto que aparece na maioria
+// desses mesmos vídeos: provavelmente é a pessoa. Vira pergunta ("É a Maria Souza?") e, na aba "Pelo nome do
+// arquivo", mostra o rosto ao lado do nome. Se o rosto já é de alguém cadastrado, o nome deve ser apelido dela.
+const NAME_CAP = /^[A-ZÀ-Þ][a-zà-ÿ]{1,}$/;
+function nameCandsOf(rel) {
+  const words = path.posix.basename(rel).replace(/\.[A-Za-z0-9]{2,4}$/, '').split(/[\s._\-[\](){},+&@#!]+/).filter(Boolean);
+  const out = new Map(); // chave -> grafia
+  for (let i = 0; i < words.length; i++) {
+    for (const len of [2, 3]) {
+      const seq = words.slice(i, i + len);
+      if (seq.length < len || !seq.every((w) => NAME_CAP.test(w) && !NAME_STOP.has(normName(w).trim()))) continue;
+      out.set(normName(seq.join(' ')).trim(), seq.join(' '));
+    }
+  }
+  return out;
+}
+// vídeos analisados cujo nome de arquivo tem um destes nomes (chaves normalizadas)
+function videosNamed(keys) {
+  const out = [];
+  for (const [rel, rec] of faceVideos) {
+    if (rec.status === 'failed' || faceExcluded(rel) || inCacheRel(rel) || nameExcludedRel(rel)) continue;
+    const n = normName(path.posix.basename(rel));
+    if (keys.some((k) => k && n.includes(` ${k} `))) out.push(rel);
+  }
+  return out;
+}
+function nameEvidence(keys) {
+  keys = [...new Set(keys.map((k) => normName(k).trim()).filter((k) => k.length >= 3))];
+  if (!keys.length) return null;
+  const vids = videosNamed(keys).filter((r) => rowsOf(r).length);
+  if (vids.length < 2) return { files: vids.length, seen: 0 };
+  const sample = vids.slice(-40);
+  const support = supportFor('\u0000nome:' + keys.join('|'), sample);
+  let best = null;
+  for (const rel of sample) {
+    for (const g of rowsOf(rel)) {
+      if (allIgnored(g)) continue;
+      const c = (support.get(g.key) || 0) + 1;
+      if (best && (c < best.c || (c === best.c && g.n <= best.g.n))) continue;
+      best = { c, g, rel };
+    }
+  }
+  // o rosto precisa estar em pelo menos metade dos vídeos com o nome (e em 2 ou mais)
+  if (!best || best.c < Math.max(2, Math.ceil(sample.length * 0.5))) return { files: vids.length, sample: sample.length, seen: best ? best.c : 0 };
+  const known = refTags();
+  const who = known.length ? bestOf(best.g, known) : { tag: null, sim: -1 };
+  // o mesmo rosto em todos os vídeos com o nome (para marcar a pessoa onde ela realmente aparece)
+  const all = []; let videos = 0;
+  for (const rel of vids) {
+    const g = rowsOf(rel).find((x) => !allIgnored(x) && dot(x.mean, best.g.mean) >= FACE_CLUSTER);
+    if (g) { all.push(...g.ids.slice(0, 3)); videos++; }
+  }
+  return { files: vids.length, sample: sample.length, seen: best.c, rel: best.rel, faces: best.g.ids.slice(0, 4), all: all.slice(0, 600), videos, known: who.sim >= FACE_MATCH ? who.tag : null };
+}
+function nameQuestions(db) {
+  const known = new Set(Object.entries(db.tags).flatMap(([t, v]) => [t, ...(v.aliases || [])].map((x) => normName(x).trim())));
+  const personKeys = Object.entries(db.tags).filter(([, v]) => v.person).flatMap(([t, v]) => [t, ...(v.aliases || [])].map((x) => normName(x).trim()));
+  const count = new Map(); // chave -> { name, n }
+  for (const [rel, rec] of faceVideos) {
+    if (rec.status === 'failed' || !rec.faces.length || faceExcluded(rel) || inCacheRel(rel) || nameExcludedRel(rel)) continue;
+    for (const [k, name] of nameCandsOf(rel)) {
+      if (known.has(k) || peopleDb.nameIgnored[k] || peopleDb.nameNoFace[k] || personKeys.some((pk) => k.includes(pk))) continue;
+      const c = count.get(k); if (c) c.n++; else count.set(k, { name, n: 1 });
+    }
+  }
+  const out = [];
+  // nomes de 3 palavras que contêm um de 2 com a mesma contagem: fica só o mais completo
+  const cands = [...count].filter(([, c]) => c.n >= 3).sort((a, b) => b[1].n - a[1].n);
+  const kept = cands.filter(([k, c]) => !cands.some(([k2, c2]) => k2 !== k && k2.includes(k) && c2.n === c.n)).slice(0, 15);
+  for (const [k, c] of kept) {
+    const ev = nameEvidence([k]);
+    if (!ev || !ev.faces) continue;
+    const rel = ev.rel;
+    const base = { tag: c.name, key: k, path: rel, name: path.posix.basename(rel), options: [{ faces: ev.faces, all: ev.all, n: ev.videos, seen: ev.seen }], files: ev.files, videos: ev.videos };
+    if (ev.known) out.push({ ...base, kind: 'alias', person: ev.known, reason: `O nome “${c.name}” aparece em ${ev.files} vídeos e o rosto em comum (${ev.seen} de ${ev.sample}) é de ${ev.known}` });
+    else out.push({ ...base, kind: 'isname', reason: `O nome “${c.name}” aparece em ${ev.files} vídeos e este rosto aparece em ${ev.seen} de ${ev.sample} deles` });
+  }
+  return out;
+}
+
 // resposta do usuário a uma pergunta: { tag, path, faces } = este rosto é a pessoa; { none } = não aparece; { notPerson } = a tag não é pessoa
 // exemplos negativos: rostos que o usuário disse não serem a pessoa (ensina o que NÃO é ela)
 function addNeg(tag, ids) {
@@ -867,6 +969,34 @@ function migrateFaceIdentity(oldFaces, newFaces) {
 let main = null;
 function metaChanged(rel) { metaDirty.add(rel); schedulePush(); }
 function schedulePush() { if (!pushTimer) pushTimer = setImmediate(flushPush); }
+// ---- quadros para ampliar um rosto
+// rosto com quadro guardado (ele mesmo ou outro momento da mesma pessoa no mesmo vídeo)
+function frameOf(rec, f) {
+  if (f.fr) return f;
+  if (!rec || f.g == null) return null;
+  return rec.faces.find((x) => x.g === f.g && x.fr) || null;
+}
+// o melhor rosto de cada pessoa do vídeo que ainda não tem quadro (o ajudante manda os rostos do melhor para o pior)
+function framesNeeded(rel, rec) {
+  if (!rec || rec.status === 'failed' || faceExcluded(rel) || inCacheRel(rel)) return [];
+  const seen = new Set(); const out = [];
+  for (const f of rec.faces) {
+    const k = f.g != null ? 'g' + f.g : f.id; if (seen.has(k)) continue; seen.add(k);
+    if (!f.nf && !frameOf(rec, f)) out.push(f);
+  }
+  return out;
+}
+// ordem do preenchimento: primeiro os vídeos dos grupos sem nome e das sugestões (os que a tela mostra)
+let frameQueue = null;
+function frameOrder() {
+  const first = new Set();
+  try { for (const c of faceClusters().slice(0, 400)) for (const id of c.faces.slice(0, 40)) { const x = faceById.get(id); if (x) first.add(x.path); } } catch { /* sem grupos ainda */ }
+  try { for (const k of allAssignments().keys()) first.add(k.slice(0, k.lastIndexOf('#'))); } catch { /* sem pessoas */ }
+  const rest = [...faceVideos.keys()].filter((r) => !first.has(r));
+  return [...rest, ...[...first].filter((r) => faceVideos.has(r)).reverse()]; // pop() tira do fim
+}
+setInterval(() => { if (frameQueue && !frameQueue.length) frameQueue = null; }, 6 * 3600000).unref(); // de tempos em tempos confere de novo
+
 const metaOf = (rec) => ({ v: rec.v || 1, status: rec.status, at: rec.at || 0, n: rec.faces.length });
 // foto de cada pessoa: rosto de referência de melhor qualidade, senão o melhor que o reconhecimento já ligou a ela
 // (a escolhida pelo usuário fica nas tags; o servidor decide entre as duas como antes)
@@ -1015,10 +1145,35 @@ const routes = {
     await savePeople(); return { ok: true };
   },
   face({ id }) {
-    // de onde veio um rosto: vídeo e momento (para ampliar e abrir o vídeo naquele ponto)
+    // de onde veio um rosto: vídeo e momento (para ampliar e abrir o vídeo naquele ponto) e o quadro guardado
+    // (dele mesmo ou, se não tiver, de outro momento da mesma pessoa no mesmo vídeo)
     const f = faceById.get(id || '');
     if (!f) throw new HttpError(404, 'Rosto não encontrado');
-    return { id: f.face.id, path: f.path, name: path.posix.basename(f.path), t: f.face.t, score: f.face.score };
+    const fr = frameOf(faceVideos.get(f.path), f.face);
+    return { id: f.face.id, path: f.path, name: path.posix.basename(f.path), t: f.face.t, score: f.face.score,
+      frame: fr ? fr.id : null, ft: fr ? fr.t : null, fb: fr ? fr.fb || null : null, own: fr === f.face };
+  },
+  // rosto em comum dos vídeos de cada nome (a aba "Pelo nome do arquivo" mostra ao lado do nome)
+  nameEvidence: (b) => ({ names: (b.names || []).slice(0, 80).map((keys) => { try { return nameEvidence(keys); } catch { return null; } }) }),
+  // o rosto em comum dos vídeos com este nome não é a pessoa: não perguntar de novo
+  async nameNoFace(b) {
+    const k = normName(b.name || '').trim(); if (!k) throw new HttpError(400, 'Nome vazio');
+    peopleDb.nameNoFace[k] = 1; await savePeople(); return { ok: true };
+  },
+  // cada arquivo com o nome de uma pessoa: o rosto dela aparece nele? (filtro antes de marcar pelo nome)
+  nameFaceCheck(b) {
+    const out = [];
+    for (const x of (b.pairs || []).slice(0, 3000)) {
+      const rel = x.path; const rec = faceVideos.get(rel);
+      if (!rec || rec.status === 'failed') { out.push(null); continue; }
+      const rows = rowsOf(rel);
+      if (!rows.length) { out.push('sem'); continue; }
+      const p = (peopleDb.refs[x.tag] || []).length ? protosOf(x.tag) : null;
+      if (!p || !p.embs.length) { out.push(null); continue; }
+      let best = -1; for (const r of rows) { const v = simTo(r, x.tag); if (v > best) best = v; }
+      out.push(best >= p.thr - 0.04 ? 'sim' : best < p.thr - 0.14 ? 'nao' : null);
+    }
+    return { checks: out };
   },
   async nameIgnore(b) {
     for (const n of b.names || []) { const k = normName(n).trim(); if (!k) continue; if (b.on === false) delete peopleDb.nameIgnored[k]; else peopleDb.nameIgnored[k] = String(n).slice(0, 80); }
@@ -1067,13 +1222,50 @@ const handlers = {
     // (rostos de referência, "não é ela", ignorados) passa para os rostos novos equivalentes.
     const old = faceVideos.get(rel);
     if (old && !failed) migrateFaceIdentity(old.faces, rec.faces);
-    if (old) for (const f of old.faces) fs.rm(path.join(PEOPLE_DIR, 'c', f.id.slice(0, 2), f.id + '.jpg'), { force: true }, () => {});
+    if (old) for (const f of old.faces) for (const d of ['c', 'f']) fs.rm(path.join(PEOPLE_DIR, d, f.id.slice(0, 2), f.id + '.jpg'), { force: true }, () => {});
     await saveFaceVideo(rel, rec); // antes de indexar: no disco vai a assinatura completa
     indexFaces(rel, rec);
     scheduleLearn();
     return { ok: true, faces: rec.faces.length };
   },
   faceExists: (id) => faceById.has(id),
+  // próximo vídeo com rostos sem quadro: primeiro os que a tela pediu, depois os outros aos poucos
+  frameJob(want) {
+    const rows = (rel, faces) => ({ path: rel, frames: faces.slice(0, 8).map((f) => ({ id: f.id, t: f.t, emb: embToB64(f.emb) })) });
+    for (const id of want || []) {
+      const x = faceById.get(id); if (!x) continue;
+      const rec = faceVideos.get(x.path);
+      if (x.face.nf || frameOf(rec, x.face)) continue;
+      const same = new Map(); // um por pessoa do vídeo: o quadro serve para todos os rostos dela
+      for (const y of want) { const z = faceById.get(y); if (z && z.path === x.path && !z.face.nf && !frameOf(rec, z.face)) { const k = z.face.g != null ? 'g' + z.face.g : z.face.id; if (!same.has(k)) same.set(k, z.face); } }
+      return rows(x.path, [...same.values()]);
+    }
+    if (!frameQueue) frameQueue = frameOrder();
+    while (frameQueue.length) {
+      const rel = frameQueue.pop();
+      const list = framesNeeded(rel, faceVideos.get(rel));
+      if (list.length) return rows(rel, list);
+    }
+    return null;
+  },
+  async framesIngest(rel, list) {
+    const rec = faceVideos.get(rel); if (!rec) return { ok: false };
+    const by = new Map(rec.faces.map((f) => [f.id, f]));
+    const patch = new Map();
+    for (const x of list || []) {
+      const f = by.get(x.id); if (!f) continue;
+      if (x.ok) { f.fr = 1; delete f.nf; if (x.fb) f.fb = x.fb; } else f.nf = 1;
+      patch.set(f.id, f);
+    }
+    if (!patch.size) return { ok: true, n: 0 };
+    // grava só os campos novos no arquivo do vídeo (a assinatura de 32 bits do disco continua intacta)
+    try {
+      const j = JSON.parse(await fsp.readFile(videoFile(rel), 'utf8'));
+      for (const x of j.faces || []) { const f = patch.get(x.id); if (!f) continue; for (const k of ['fr', 'fb', 'nf']) if (f[k] !== undefined) x[k] = f[k]; else delete x[k]; }
+      await saveJSON(videoFile(rel), j);
+    } catch { /* arquivo sumiu (vídeo refeito): os rostos antigos já não existem */ }
+    return { ok: true, n: patch.size };
+  },
   // memória desta thread (para o diagnóstico)
   mem: () => process.memoryUsage(),
 };

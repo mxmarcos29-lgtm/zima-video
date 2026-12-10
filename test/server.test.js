@@ -29,6 +29,7 @@ function req(p, { method = 'GET', headers = {}, auth = true, body } = {}) {
 before(async () => {
   fs.mkdirSync(path.join(media, 'Filmes'), { recursive: true });
   fs.writeFileSync(path.join(media, 'Filmes', 'a.mp4'), Buffer.alloc(1000, 7));
+  for (const n of ['Carla Dias recital', 'Carla Dias formatura', 'Festa Carla Dias']) fs.writeFileSync(path.join(media, 'Filmes', n + '.mp4'), Buffer.alloc(1000, 7));
   fs.writeFileSync(path.join(media, 'Filmes', 'x.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
   fs.writeFileSync(path.join(media, 'Filmes', '.zv-bak-123-b.mp4'), 'cópia de segurança');
   fs.writeFileSync(path.join(tmp, 'fora.txt'), 'não pode sair da pasta de mídia');
@@ -133,4 +134,40 @@ test('Pessoas: a thread responde, devolve erros com o código certo e recebe ros
   assert.equal(named.tags.find((t) => t.name === 'Ana Teste').face, cl[0].faces[0]);
   const list = JSON.parse((await req('/api/list?path=Filmes')).body).entries;
   assert.deepEqual(list.find((e) => e.name === 'a.mp4').tags, ['Ana Teste']);
+});
+
+test('Pessoas: quadro do rosto vindo do ajudante e nome repetido nos arquivos vira pergunta', async () => {
+  const login = await req('/api/admin/login', { body: { password: 'adm' } });
+  const cookie = login.headers['set-cookie'][0].split(';')[0];
+  const adm = (p, o = {}) => req(p, { ...o, headers: { cookie, ...(o.headers || {}) } });
+  const tok = JSON.parse((await adm('/api/people/worker-token', { body: { name: 'teste2' } })).body).token;
+  const emb = new Float32Array(512); emb[9] = 1;
+  const b64 = Buffer.from(emb.buffer).toString('base64');
+  const jpg = Buffer.from('ffd8ffe000104a46494600', 'hex').toString('base64'); // só o começo de um JPEG (basta para o teste)
+  const files = ['Carla Dias recital', 'Carla Dias formatura', 'Festa Carla Dias'];
+  for (const n of files) {
+    // o mesmo rosto nos três vídeos; o melhor rosto de cada vídeo vem com o quadro inteiro
+    const faces = [{ emb: b64, t: 2, score: 0.9, n: 2, group: 0, q: 0.8, frame: jpg, fb: [0.1, 0.2, 0.3, 0.5] }, { emb: b64, t: 5, score: 0.8, n: 2, group: 0, q: 0.7 }];
+    const r = await req('/api/worker/result', { auth: false, headers: { authorization: 'Bearer ' + tok }, body: { path: `Filmes/${n}.mp4`, key: 'k', frames: 10, v: 2, faces, groups: [{ g: 0, tpl: b64, q: 0.8, n: 2 }] } });
+    assert.equal(r.status, 200, String(r.body));
+  }
+  const ov = JSON.parse((await adm('/api/people/overview')).body);
+  // ampliar: o segundo rosto (sem quadro) usa o quadro do primeiro, da mesma pessoa no mesmo vídeo
+  const q = ov.qd.questions.find((x) => x.kind === 'isname');
+  assert.ok(q, JSON.stringify(ov.qd.questions));
+  assert.equal(q.tag, 'Carla Dias');
+  assert.equal(q.options[0].n, 3);
+  const info = JSON.parse((await adm('/api/people/face?id=' + q.options[0].all[1])).body);
+  assert.ok(info.frame);
+  assert.deepEqual(info.fb, [0.1, 0.2, 0.3, 0.5]);
+  const fr = await adm('/api/people/frame?id=' + info.frame);
+  assert.equal(fr.status, 200);
+  assert.equal(fr.body.toString('base64'), jpg);
+  // responder "sim": cria a pessoa e marca os três vídeos
+  const named = JSON.parse((await adm('/api/people/name', { body: { faces: q.options[0].all, name: q.tag, apply: true } })).body);
+  assert.equal(named.tag, 'Carla Dias');
+  const list = JSON.parse((await req('/api/list?path=Filmes')).body).entries;
+  for (const n of files) assert.deepEqual(list.find((e) => e.name === n + '.mp4').tags, ['Carla Dias']);
+  const ov2 = JSON.parse((await adm('/api/people/overview')).body);
+  assert.ok(!ov2.qd.questions.some((x) => x.kind === 'isname' && x.tag === 'Carla Dias'));
 });

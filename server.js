@@ -212,14 +212,16 @@ async function readEntries(abs, st) {
 
 // ---------------------------------------------------------------- search index
 let index = null; let indexBuiltAt = 0; let indexBuilding = null;
+const dirMtimes = new Map(); // pasta -> data de alteração na última indexação (arquivo novo/apagado muda a data da pasta)
 
 async function buildIndex() {
   const t0 = Date.now();
-  const out = []; const foundCache = new Set();
+  const out = []; const foundCache = new Set(); const mt = new Map();
   const stack = [ROOT];
   const MAX = 1000000;
   while (stack.length && out.length < MAX) {
     const dir = stack.pop();
+    const dst = await statSafe(dir); if (dst) mt.set(dir, dst.mtimeMs);
     let dirents;
     try { dirents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
     for (const d of dirents) {
@@ -233,11 +235,37 @@ async function buildIndex() {
       if (isDir) stack.push(abs);
     }
   }
+  const oldVideos = index ? new Set(index.filter((it) => it.t === 'video').map((it) => it.p)) : null;
   index = out; indexBuiltAt = Date.now();
+  dirMtimes.clear(); for (const [k, v] of mt) dirMtimes.set(k, v);
+  // vídeo novo na pasta: o ajudante do PC (esperando trabalho) é avisado na hora
+  if (oldVideos && out.some((it) => it.t === 'video' && !oldVideos.has(it.p))) wakeWorkers();
   if ([...foundCache].join('\n') !== [...cacheRels].join('\n')) { cacheRels.clear(); for (const c of foundCache) cacheRels.add(c); if (engine) engine.emit('cacheRels', [...cacheRels]); }
   if (cacheRels.size) purgeCacheItems().catch((e) => console.error('cache purge', e));
   console.log(`[busca] índice com ${out.length} itens em ${Date.now() - t0}ms`);
   return out;
+}
+
+// A cada 30 s confere só a data das pastas (rápido, não lê os arquivos): se alguma mudou (arquivo novo,
+// apagado ou renomeado), refaz o índice. Assim um vídeo novo entra na fila de reconhecimento em até ~30 s,
+// em vez de esperar os 10 minutos de validade do índice. Funciona também com arquivos copiados pela rede.
+async function watchDirs() {
+  if (!index || indexBuilding || !dirMtimes.size) return;
+  for (const [dir, m] of dirMtimes) {
+    const st = await statSafe(dir);
+    if (!st || st.mtimeMs !== m) { indexBuilding = buildIndex().finally(() => { indexBuilding = null; }); return; }
+  }
+}
+setInterval(() => watchDirs().catch(() => {}), parseInt(process.env.WATCH_SECONDS || '30', 10) * 1000).unref();
+// ajudantes esperando trabalho (o pedido fica aberto até ~40 s e responde assim que aparece algo)
+let workerWaiters = [];
+function wakeWorkers() { const w = workerWaiters; workerWaiters = []; for (const f of w) f(); }
+function waitForWork(ms) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(() => { workerWaiters = workerWaiters.filter((x) => x !== done); resolve(); }, ms);
+    workerWaiters.push(done);
+  });
 }
 
 async function getIndex() {
@@ -1529,6 +1557,14 @@ const PEOPLE_FILE = path.join(DATA_DIR, 'people.json');
 const WORKER_FILE = path.join(DATA_DIR, 'worker.json');
 fs.mkdirSync(path.join(PEOPLE_DIR, 'c'), { recursive: true });
 const cropFile = (id) => path.join(PEOPLE_DIR, 'c', id.slice(0, 2), id + '.jpg');
+// quadro inteiro (pequeno) do momento do rosto, mandado pelo ajudante: ampliar abre na hora, sem ffmpeg no NAS
+const frameFile = (id) => path.join(PEOPLE_DIR, 'f', id.slice(0, 2), id + '.jpg');
+const cleanBox = (b) => (Array.isArray(b) && b.length === 4 && b.every((x) => Number.isFinite(+x)) ? b.map((x) => Math.max(0, Math.min(1, +(+x).toFixed(4)))) : null);
+async function writeFrame(id, b64) {
+  const ff = frameFile(id);
+  await fsp.mkdir(path.dirname(ff), { recursive: true });
+  await fsp.writeFile(ff, Buffer.from(b64, 'base64'));
+}
 const b64ToEmb = (b) => { const buf = Buffer.from(b, 'base64'); return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)); };
 // listas já disponíveis antes de a thread terminar de carregar (lidas direto do people.json)
 const pstate = { excluded: [], nameExcluded: [], compressExcluded: [], nameIgnored: {}, nameRejected: {}, people: 0, avatars: { refs: {}, auto: {} } };
@@ -2039,7 +2075,20 @@ async function nameSuggestions(scope) {
   }
   for (const c of singles) { const home = final.find((f) => typoOf(c.key, f.key)); if (home) { home.variants.push({ name: c.name, files: 1 }); for (const p of c.paths) home.paths.add(p); } }
   const out = final.slice(0, 60).map((f) => ({ name: f.name, files: f.paths.size, sample: f.sample, variants: f.variants }));
-  return { suggestions: sugg.slice(0, 2000), names: out, typos: typos.slice(0, 60), skipped, ignored: Object.keys(pstate.nameIgnored).length };
+  // cruzamento com os rostos (thread de Pessoas): o rosto da pessoa aparece no arquivo? qual rosto se repete
+  // nos vídeos de cada nome novo? Sem a thread (reiniciando), a lista sai como antes, sem essa informação.
+  const list = sugg.slice(0, 2000);
+  try {
+    const [chk, ev] = await Promise.all([
+      peopleCall('route', 'nameFaceCheck', { pairs: list.map((x) => ({ path: x.path, tag: x.tag })) }),
+      peopleCall('route', 'nameEvidence', { names: out.map((f) => [f.name, ...f.variants.map((v) => v.name)]) }),
+    ]);
+    list.forEach((x, i) => { x.face = chk.checks[i] || null; });
+    const rank = { sim: 0, null: 1, sem: 2, nao: 3 };
+    list.sort((a, b) => rank[a.face] - rank[b.face]);
+    out.forEach((f, i) => { const e = ev.names[i]; if (e && e.faces) f.face = e; else if (e) f.face = { files: e.files, seen: e.seen }; });
+  } catch { /* sem o cruzamento com rostos */ }
+  return { suggestions: list, names: out, typos: typos.slice(0, 60), skipped, ignored: Object.keys(pstate.nameIgnored).length };
 }
 
 async function peopleStatus() {
@@ -2138,6 +2187,13 @@ async function withinDeadline(p, deadline) {
     return await Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new ProbeSlow()), left); })]);
   } finally { clearTimeout(timer); }
 }
+const YOUNG_MS = 60000;
+let youngTimer = null;
+function scheduleYoungWake(ms) {
+  if (youngTimer) return;
+  youngTimer = setTimeout(() => { youngTimer = null; wakeWorkers(); }, Math.max(1000, ms + 500));
+  youngTimer.unref();
+}
 async function nextWorkerJob() {
   try { return await nextWorkerJobInner(Date.now() + WORKER_JOB_BUDGET); } catch (e) {
     if (e instanceof ProbeSlow) return { none: true, wait: 15, busy: true };
@@ -2155,6 +2211,9 @@ async function nextWorkerJobInner(deadline) {
     if ((workerFails.get(it.p) || 0) >= 3) continue;
     const abs = path.join(ROOT, it.p);
     const st = await statSafe(abs); if (!st) continue;
+    // ainda sendo copiado (mudou há menos de 1 min): espera terminar — ler um vídeo pela metade dava erro
+    // e, depois de 3 erros, ele ficava de fora até o servidor reiniciar
+    if (now - st.mtimeMs < YOUNG_MS) { scheduleYoungWake(st.mtimeMs + YOUNG_MS - now); continue; }
     let duration = 0; try { duration = (await probeWithin(abs, deadline)).duration; } catch (e) { if (e instanceof ProbeSlow) throw e; workerFails.set(it.p, (workerFails.get(it.p) || 0) + 1); continue; }
     workerJobs.set(it.p, now + 15 * 60000);
     return { path: it.p, key: `${st.size}|${st.mtimeMs}`, duration, url: `/api/worker/file?${new URLSearchParams({ path: it.p })}` };
@@ -2193,6 +2252,29 @@ async function nextWorkerJobInner(deadline) {
   return { none: true, wait: 60 };
 }
 const workerRetry = new Map();
+// Quadros de rostos analisados antes de o ajudante mandar o quadro junto: quem está ampliando um rosto pede
+// (passa na frente); com a fila de vídeos vazia, o ajudante vai preenchendo os outros aos poucos.
+const frameWant = new Map(); // id do rosto -> quando foi pedido
+let lastFramesWorker = 0;    // último contato de um ajudante que sabe buscar quadros
+async function frameJobFor() {
+  const now = Date.now();
+  for (const [id, at] of frameWant) if (now - at > 3 * 60000) frameWant.delete(id);
+  const fj = await peopleCall('frameJob', [...frameWant.keys()]);
+  if (!fj) return null;
+  for (const f of fj.frames) frameWant.delete(f.id);
+  if (!(await statSafe(path.join(ROOT, fj.path)))) { await peopleCall('framesIngest', fj.path, fj.frames.map((f) => ({ id: f.id, ok: false }))); return null; }
+  return { frames: fj.frames, path: fj.path, url: `/api/worker/file?${new URLSearchParams({ path: fj.path })}` };
+}
+async function workerFrames(body) {
+  const rel = relOf(resolveSafe(body.path));
+  const list = [];
+  for (const f of (body.frames || []).slice(0, 50)) {
+    const id = String(f.id || '').replace(/[^a-f0-9]/g, ''); if (!id) continue;
+    if (f.ok && typeof f.jpg === 'string' && f.jpg.length < 2 * 1024 * 1024) { await writeFrame(id, f.jpg); list.push({ id, ok: true, fb: cleanBox(f.fb) }); }
+    else list.push({ id, ok: false });
+  }
+  return peopleCall('framesIngest', rel, list);
+}
 // recortes de rosto na memória (os mais usados), para a tela Pessoas abrir rápido
 const cropMem = new Map(); let cropMemBytes = 0;
 async function cropBytes(id) {
@@ -2215,7 +2297,9 @@ async function workerResult(body) {
       await fsp.mkdir(path.dirname(cf), { recursive: true });
       await fsp.writeFile(cf, Buffer.from(f.crop, 'base64'));
     }
-    faces.push({ id, t: +f.t || 0, score: +f.score || 0, n: +f.n || 1, g: f.group != null ? +f.group : null, emb, ...(f.q != null ? { q: +f.q } : {}) });
+    const fr = typeof f.frame === 'string' && f.frame.length < 2 * 1024 * 1024 ? (await writeFrame(id, f.frame), 1) : 0;
+    const fb = fr ? cleanBox(f.fb) : null;
+    faces.push({ id, t: +f.t || 0, score: +f.score || 0, n: +f.n || 1, g: f.group != null ? +f.group : null, emb, ...(f.q != null ? { q: +f.q } : {}), ...(fr ? { fr: 1 } : {}), ...(fb ? { fb } : {}) });
   }
   const groups = [];
   for (const g of (body.groups || []).slice(0, 100)) {
@@ -2397,17 +2481,30 @@ const server = http.createServer(async (req, res) => {
         const [st, o] = await Promise.all([peopleStatus(), peopleCall('route', 'overview')]);
         return sendJSON(res, { st, ...o });
       }
+      case '/api/people/face': {
+        // de onde veio um rosto (vídeo, momento) e o quadro guardado; want=1: sem quadro, pede ao ajudante
+        await requireAdminGet(req);
+        const r = await peopleCall('route', 'face', { id: q.get('id') });
+        const helper = Date.now() - lastFramesWorker < 3 * 60000;
+        if (!r.frame && q.get('want') && helper) { for (const id of [r.id, ...String(q.get('also') || '').split(',')].slice(0, 6)) if (id) frameWant.set(id.replace(/[^a-f0-9]/g, ''), Date.now()); wakeWorkers(); }
+        return sendJSON(res, { ...r, helper });
+      }
+      case '/api/people/frame': {
+        await requireAdminGet(req);
+        const id = String(q.get('id') || '').replace(/[^a-f0-9]/g, '');
+        return await serveFile(req, res, frameFile(id), { cache: true, immutable: true });
+      }
       // rotas atendidas pela thread de Pessoas: aqui só a senha e o corpo do pedido
       case '/api/people/persons': case '/api/people/questions': case '/api/people/clusters': case '/api/people/suggestions':
-      case '/api/people/person': case '/api/people/face': {
+      case '/api/people/person': {
         await requireAdminGet(req);
         const name = p.slice('/api/people/'.length);
         return sendJSON(res, await peopleCall('route', name, Object.fromEntries(q)));
       }
       case '/api/people/apply': case '/api/people/answer': case '/api/people/name': case '/api/people/ignore':
-      case '/api/people/reject': case '/api/people/reset-auto': case '/api/people/unlink': case '/api/people/name-reject': {
+      case '/api/people/reject': case '/api/people/reset-auto': case '/api/people/unlink': case '/api/people/name-reject': case '/api/people/name-noface': {
         await requireAdmin(req); const b = await readBody(req);
-        const name = { 'reset-auto': 'resetAuto', 'name-reject': 'nameReject' }[p.slice('/api/people/'.length)] || p.slice('/api/people/'.length);
+        const name = { 'reset-auto': 'resetAuto', 'name-reject': 'nameReject', 'name-noface': 'nameNoFace' }[p.slice('/api/people/'.length)] || p.slice('/api/people/'.length);
         const r = await peopleCall('route', name, b);
         // a thread mexeu nas tags: a resposta leva a lista atualizada (como antes)
         if (r && r.__tags) { delete r.__tags; return sendJSON(res, { ...r, ...(await listTags()) }); }
@@ -2483,7 +2580,22 @@ const server = http.createServer(async (req, res) => {
       case '/api/worker/job': {
         await requireWorker(req);
         workerInfoV = +(req.headers['x-worker-v'] || 0); // versão da análise que este ajudante faz
-        const job = await nextWorkerJob();
+        const frames = !!req.headers['x-worker-frames'];
+        if (frames) lastFramesWorker = Date.now();
+        // alguém está ampliando um rosto sem quadro: isso passa na frente (é rápido)
+        let job = frames && frameWant.size ? await frameJobFor() : null;
+        if (!job) job = await nextWorkerJob();
+        // nenhum vídeo para analisar: preenche os quadros dos rostos antigos, um vídeo por vez
+        if (job.none && !job.busy && frames) job = (await frameJobFor()) || job;
+        // nada mesmo: segura o pedido até ~40 s e responde assim que um vídeo novo aparecer na pasta (ou alguém
+        // pedir um quadro). Antes o ajudante só perguntava de novo depois de 1 minuto.
+        if (job.none && !job.busy) {
+          await waitForWork(40000);
+          if (!res.destroyed) {
+            job = (frames && frameWant.size ? await frameJobFor() : null) || await nextWorkerJob();
+            if (job.none && !job.busy) job = { ...job, wait: 3 };
+          }
+        }
         // para a janela do ajudante mostrar "X de Y vídeos analisados" (guardado por 30 s: não precisa ser exato)
         if (!workerProgress || Date.now() - workerProgress.at > 30000) {
           const st = await peopleStatus(); workerProgress = { at: Date.now(), done: st.analyzed, total: st.videos, failed: st.failed };
@@ -2491,6 +2603,7 @@ const server = http.createServer(async (req, res) => {
         const { at: _at, ...progress } = workerProgress;
         return sendJSON(res, { ...job, progress });
       }
+      case '/api/worker/frames': await requireWorker(req); return sendJSON(res, await workerFrames(await readBody(req, 32 * 1024 * 1024)));
       case '/api/worker/result': await requireWorker(req); return sendJSON(res, await workerResult(await readBody(req, 64 * 1024 * 1024)));
       case '/api/worker/compress-job': { const t = await requireWorker(req); return sendJSON(res, await compressJobForWorker(t)); }
       case '/api/worker/compress-caps': {
