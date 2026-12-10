@@ -94,7 +94,8 @@ const acceptsGzip = (req) => !!req && /\bgzip\b/.test(req.headers['accept-encodi
 function sendJSON(res, obj, code = 200) {
   let body = Buffer.from(JSON.stringify(obj));
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' };
-  if (body.length > 1400 && acceptsGzip(res.req)) { body = zlib.gzipSync(body, { level: 6 }); headers['Content-Encoding'] = 'gzip'; }
+  // respostas grandes (a tela de Reconhecimento facial passa de 1 MB): compressão rápida, para não segurar o servidor
+  if (body.length > 1400 && acceptsGzip(res.req)) { body = zlib.gzipSync(body, { level: body.length > 256 * 1024 ? 1 : 6 }); headers['Content-Encoding'] = 'gzip'; }
   headers['Content-Length'] = body.length;
   res.writeHead(code, headers);
   res.end(body);
@@ -2390,6 +2391,12 @@ const server = http.createServer(async (req, res) => {
       case '/api/people/status': await requireAdminGet(req); return sendJSON(res, await peopleStatus());
       case '/api/people/name-check': await requireAdmin(req); return sendJSON(res, await checkName((await readBody(req)).name));
       case '/api/people/names': await requireAdmin(req); return sendJSON(res, await nameSuggestions((await readBody(req)).scope || ''));
+      case '/api/people/overview': {
+        // a tela de Reconhecimento facial inteira num pedido só (situação da análise + o que a thread calcula)
+        await requireAdminGet(req);
+        const [st, o] = await Promise.all([peopleStatus(), peopleCall('route', 'overview')]);
+        return sendJSON(res, { st, ...o });
+      }
       // rotas atendidas pela thread de Pessoas: aqui só a senha e o corpo do pedido
       case '/api/people/persons': case '/api/people/questions': case '/api/people/clusters': case '/api/people/suggestions':
       case '/api/people/person': case '/api/people/face': {

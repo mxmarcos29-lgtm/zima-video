@@ -122,7 +122,13 @@ test('Pessoas: a thread responde, devolve erros com o código certo e recebe ros
   // o rosto vira pessoa: grupo com nome, a tag vai para o vídeo e a pessoa ganha foto
   const cl = JSON.parse((await adm('/api/people/clusters')).body).clusters;
   assert.equal(cl.length, 1);
-  const named = JSON.parse((await adm('/api/people/name', { body: { faces: cl[0].faces, name: 'Ana Teste' } })).body);
+  // a tela abre com um pedido só, com o mesmo conteúdo dos pedidos separados
+  const ov = JSON.parse((await adm('/api/people/overview')).body);
+  assert.equal(ov.st.analyzed, 1);
+  assert.deepEqual(ov.cl, cl);
+  assert.ok(Array.isArray(ov.sg) && Array.isArray(ov.persons) && Array.isArray(ov.qd.questions));
+  // dar nome pelo id do grupo (a tela só recebe os primeiros rostos de cada grupo)
+  const named = JSON.parse((await adm('/api/people/name', { body: { faces: [], clusters: [cl[0].id], name: 'Ana Teste' } })).body);
   assert.equal(named.tag, 'Ana Teste');
   assert.equal(named.tags.find((t) => t.name === 'Ana Teste').face, cl[0].faces[0]);
   const list = JSON.parse((await req('/api/list?path=Filmes')).body).entries;

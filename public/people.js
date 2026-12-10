@@ -97,24 +97,42 @@ const People = (() => {
     root.querySelectorAll('.pp-tabs .chip').forEach((c) => c.classList.toggle('active', c.dataset.tab === tab));
     const body = $('.pp-body', root);
     soft = soft && body.children.length && !body.querySelector(':scope > .loading');
-    if (!soft) body.innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+    let slow = null;
+    if (!soft) {
+      body.innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+      // logo depois de ligar o servidor, a primeira vez calcula tudo (grupos, sugestões, cruzamento com as tags)
+      slow = setTimeout(() => { const l = body.querySelector(':scope > .loading'); if (l && seq === renderSeq) l.appendChild(el('div', 'pp-note', 'Preparando o reconhecimento… Na primeira vez depois de ligar o servidor isso pode levar um pouco mais.')); }, 2500);
+    }
     const into = soft ? el('div') : body;
     try {
       if (tab === 'faces') await renderFaces(into); else await renderNames(into);
       if (seq !== renderSeq) return; // outra atualização mais nova já está a caminho
-      if (soft) { const y = root.scrollTop; body.replaceChildren(...into.childNodes); root.scrollTop = y; }
-    } catch (e) { if (seq === renderSeq && !soft) body.innerHTML = `<div class="empty">${icon('info')}${esc(e.message)}</div>`; }
+      if (soft) {
+        // troca a tela sem perder a rolagem nem o rosto em foco (dá para seguir confirmando pelo teclado)
+        const y = root.scrollTop;
+        const fk = document.activeElement && root.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+        body.replaceChildren(...into.childNodes); root.scrollTop = y;
+        if (fk) { const t = [...body.querySelectorAll('[data-key]')].find((x) => x.dataset.key === fk); if (t) t.focus({ preventScroll: true }); }
+      }
+    } catch (e) { if (seq === renderSeq && !soft) body.innerHTML = `<div class="empty">${icon('info')}${esc(e.message)}</div>`; } finally { clearTimeout(slow); }
   }
-  // várias confirmações seguidas viram UMA atualização (o servidor não recalcula a cada clique)
-  let refreshTimer = null;
-  const refresh = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { if (open) render(true); }, 900); };
+  // várias confirmações seguidas viram UMA atualização (o servidor não recalcula a cada clique); e enquanto
+  // uma atualização está a caminho, as próximas esperam e viram uma só — os pedidos nunca se acumulam
+  let refreshTimer = null; let refreshing = false; let refreshAgain = false;
+  const refresh = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(runRefresh, 900); };
+  function runRefresh() {
+    if (!open) return;
+    if (refreshing) { refreshAgain = true; return; }
+    refreshing = true;
+    render(true).finally(() => { refreshing = false; if (refreshAgain) { refreshAgain = false; refresh(); } });
+  }
 
   // ================================================================ por rosto
   async function renderFaces(body) {
     if (isDesk()) return renderDesk(body);
     // as perguntas vêm primeiro: o cruzamento com as tags pode aprender rostos e mudar grupos/sugestões
-    const qs0 = await api('people/questions').catch(() => ({ questions: [], learned: 0, auto: 0 }));
-    const [st, cl, sg, am] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions'), api('people/automark').catch(() => null)]);
+    const o = await api('people/overview');
+    const { st, qd: qs0, am } = o; const cl = { clusters: o.cl }; const sg = { suggestions: o.sg };
     if (qs0.learned) toast(`Aprendi ${qs0.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
     body.innerHTML = '';
@@ -200,6 +218,8 @@ const People = (() => {
     body.appendChild(s3);
   }
 
+  // ids dos grupos sem nome (a tela só tem os primeiros rostos de cada um; o servidor completa pelo id)
+  const clIds = (c) => c.ids || (c.id ? [c.id] : []);
   // dar nome a um grupo de rostos
   function nameSheet(c, tile, onDone) {
     const gone = () => { if (tile) { tile.classList.add('pp-gone'); setTimeout(() => tile.remove(), 200); } if (onDone) onDone(); };
@@ -218,14 +238,14 @@ const People = (() => {
         ev.preventDefault();
         const btn = $('button', f); btn.disabled = true;
         try {
-          const r = await apiPost('people/name', null, { faces: c.faces, name: $('input', f).value, apply: true });
+          const r = await apiPost('people/name', null, { faces: c.faces, clusters: clIds(c), name: $('input', f).value, apply: true });
           Tags.apply(r); Sheet.close(); gone(); toast(`“${r.tag}” salvo`); refresh();
         } catch (e) { btn.disabled = false; $('.login-err', f).textContent = e.message; }
       };
       b.appendChild(f);
       Sheet.row(b, { ico: 'close', label: 'Ignorar este grupo (não é alguém que quero marcar)', onClick: () => {
         Sheet.close(); gone();
-        apiPost('people/ignore', null, { faces: c.faces }).then(refresh, (e) => { toast(e.message); refresh(); });
+        apiPost('people/ignore', null, { faces: c.faces, clusters: clIds(c) }).then(refresh, (e) => { toast(e.message); refresh(); });
       } });
       if (!IS_TOUCH) setTimeout(() => $('input', f).focus(), 60);
     });
@@ -847,7 +867,7 @@ const People = (() => {
     const acts = el('div', 'pp-actions');
     const yes = el('button', 'btn primary', `${icon('check')}Sim, é ${esc(q.tag)}`);
     const no = el('button', 'btn', `${icon('close')}Não é`);
-    yes.onclick = () => { card.classList.add('pp-gone'); apiPost('people/name', null, { faces: q.faces, name: q.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${q.tag}`); refresh(); }, (e) => { card.classList.remove('pp-gone'); toast(e.message); }); };
+    yes.onclick = () => { card.classList.add('pp-gone'); apiPost('people/name', null, { faces: q.faces, clusters: clIds(q), name: q.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${q.tag}`); refresh(); }, (e) => { card.classList.remove('pp-gone'); toast(e.message); }); };
     no.onclick = () => { card.classList.add('pp-gone'); apiPost('people/reject', null, { tag: q.tag, faces: q.faces.slice(0, 30) }).then(refresh, (e) => { card.classList.remove('pp-gone'); toast(e.message); }); };
     acts.append(yes, no); card.appendChild(acts);
     return card;
@@ -868,16 +888,16 @@ const People = (() => {
   const isDesk = () => deskMQ.matches;
   deskMQ.addEventListener('change', () => { if (open && tab === 'faces') render(); });
   let deskView = 'review'; let deskData = null; let personQ = ''; let showSingles = false; let personTab = 'sugs';
-  const deskSel = new Set(); let lastClicked = null; const expanded = new Set();
+  const deskSel = new Set(); let lastClicked = null; const expanded = new Map(); // pessoa -> quantas sugestões mostrar
 
   async function renderDesk(body) {
-    const qd = await api('people/questions').catch(() => ({ questions: [], same: [], learned: 0, auto: 0, total: 0 }));
-    const [st, cl, sg, pr, am] = await Promise.all([api('people/status'), api('people/clusters'), api('people/suggestions'), api('people/persons'), api('people/automark').catch(() => null)]);
-    if (qd.learned) toast(`Aprendi ${qd.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
+    const o = await api('people/overview');
+    if (o.qd.learned) toast(`Aprendi ${o.qd.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
-    deskData = { qd, st, cl: cl.clusters, sg: sg.suggestions, persons: pr.persons, am };
-    if (deskView.person && !pr.persons.some((x) => x.tag === deskView.person)) deskView = 'review';
-    for (const k of [...deskSel]) if (!sg.suggestions.some((x) => sKey(x) === k) && !String(k).startsWith('c:') && !String(k).startsWith('r:')) deskSel.delete(k);
+    deskData = o;
+    if (deskView.person && !o.persons.some((x) => x.tag === deskView.person)) deskView = 'review';
+    const sgKeys = new Set(o.sg.map(sKey));
+    for (const k of [...deskSel]) if (!sgKeys.has(k) && !String(k).startsWith('c:') && !String(k).startsWith('r:')) deskSel.delete(k);
     body.innerHTML = '';
     const wrap = el('div', 'pd');
     const side = el('aside', 'pd-side'); const main = el('section', 'pd-main');
@@ -938,9 +958,9 @@ const People = (() => {
         b.addEventListener('dragleave', () => b.classList.remove('drop'));
         b.addEventListener('drop', (ev) => {
           ev.preventDefault(); b.classList.remove('drop');
-          let faces = []; try { faces = JSON.parse(ev.dataTransfer.getData('text/zv-faces')); } catch { return; }
+          let d; try { d = JSON.parse(ev.dataTransfer.getData('text/zv-faces')); } catch { return; }
           document.querySelectorAll('.pd-cl.dragging, .pd-cl.sel').forEach((t) => t.classList.add('pp-gone'));
-          apiPost('people/name', null, { faces, name: p.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${p.tag}`); deskSel.clear(); refresh(); }, (e) => { toast(e.message); refresh(); });
+          apiPost('people/name', null, { faces: d.faces || [], clusters: d.clusters || [], name: p.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${p.tag}`); deskSel.clear(); refresh(); }, (e) => { toast(e.message); refresh(); });
         });
         list.appendChild(b);
       }
@@ -988,34 +1008,59 @@ const People = (() => {
   }
 
   // ---------- grade de sugestões
+  // Com milhares de sugestões, desenhar tudo de uma vez criava ~40 mil elementos a cada atualização e travava o
+  // navegador. Agora cada pessoa mostra as primeiras e o resto sob demanda, e as pessoas mais abaixo só são
+  // desenhadas quando a rolagem chega perto.
+  const SUG_FIRST = 48; const SUG_BATCH = 240;
   function sugGrid(list, byPerson) {
     const box = el('div', 'pd-sugs');
     const groups = new Map();
     for (const x of list) { const k = byPerson ? x.tag : ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
-    for (const [tag, items] of groups) {
-      if (byPerson) {
-        const p = deskData.persons.find((x) => x.tag === tag);
-        const hi = items.filter((x) => x.conf === 'alta');
-        const h = el('div', 'pd-gh');
-        h.innerHTML = `<button class="pd-gh-p"><span class="pp-avatar pd-pav" style="--c:${p ? p.color : '#888'}">${p && p.face ? `<img data-crop="${p.face}" alt="">` : ''}</span><b>${esc(tag)}</b></button><small>${items.length} vídeo(s)</small>`;
-        $('.pd-gh-p', h).onclick = () => { personTab = 'sugs'; setView({ person: tag }); };
-        if (hi.length) { const b = el('button', 'btn', `${icon('check')}Confirmar as de certeza alta (${hi.length})`); b.onclick = () => confirmItems(hi); h.appendChild(b); }
-        const all = el('button', 'btn', `Selecionar as ${items.length}`); all.onclick = () => { items.forEach((x) => deskSel.add(sKey(x))); syncSel(); };
-        h.appendChild(all);
-        box.appendChild(h);
-      }
-      const grid = el('div', 'pd-grid');
-      // listas enormes: mostra os primeiros 120 (os mais parecidos) e o resto sob demanda
-      const lim = expanded.has(tag) ? items.length : 120;
-      for (const x of items.slice(0, lim)) grid.appendChild(sugTile(x));
-      box.appendChild(grid);
-      if (items.length > lim) {
-        const more = el('button', 'btn pd-more', `Mostrar mais ${items.length - lim}`);
-        more.onclick = () => { expanded.add(tag); more.remove(); for (const x of items.slice(lim)) grid.appendChild(sugTile(x)); };
-        box.appendChild(more);
-      }
+    const entries = [...groups]; let next = 0;
+    const end = el('div', 'pd-sentinel'); end.style.height = '1px';
+    box.appendChild(end);
+    const io = new IntersectionObserver((ents) => {
+      if (!ents.some((e) => e.isIntersecting)) return;
+      addSome();
+      io.unobserve(end); if (next < entries.length) io.observe(end); // ainda visível: avisa de novo
+    }, { rootMargin: '1200px 0px' });
+    function addSome() {
+      let n = 0;
+      while (next < entries.length && n < SUG_BATCH) { const [tag, items] = entries[next++]; n += sugGroup(box, end, tag, items, byPerson); }
+      if (next >= entries.length) { io.disconnect(); end.remove(); }
     }
+    addSome();
+    if (next < entries.length) io.observe(end);
     return box;
+  }
+  function sugGroup(box, before, tag, items, byPerson) {
+    const wrap = el('div', 'pd-sgrp'); // fora da tela, o navegador nem calcula o desenho do grupo (content-visibility)
+    box.insertBefore(wrap, before);
+    if (byPerson) {
+      const p = deskData.persons.find((x) => x.tag === tag);
+      const hi = items.filter((x) => x.conf === 'alta');
+      const h = el('div', 'pd-gh');
+      h.innerHTML = `<button class="pd-gh-p"><span class="pp-avatar pd-pav" style="--c:${p ? p.color : '#888'}">${p && p.face ? `<img data-crop="${p.face}" alt="">` : ''}</span><b>${esc(tag)}</b></button><small>${items.length} vídeo(s)</small>`;
+      $('.pd-gh-p', h).onclick = () => { personTab = 'sugs'; setView({ person: tag }); };
+      if (hi.length) { const b = el('button', 'btn', `${icon('check')}Confirmar as de certeza alta (${hi.length})`); b.onclick = () => confirmItems(hi); h.appendChild(b); }
+      const all = el('button', 'btn', `Selecionar as ${items.length}`); all.onclick = () => { items.forEach((x) => deskSel.add(sKey(x))); syncSel(); };
+      h.appendChild(all);
+      wrap.appendChild(h);
+    }
+    const grid = el('div', 'pd-grid');
+    // listas grandes: mostra as primeiras (as mais parecidas) e o resto sob demanda, de 120 em 120
+    let shown = 0;
+    const addTiles = (n) => { const f = document.createDocumentFragment(); for (const x of items.slice(shown, shown + n)) f.appendChild(sugTile(x)); shown = Math.min(items.length, shown + n); grid.appendChild(f); };
+    addTiles(expanded.has(tag) ? Math.max(SUG_FIRST, expanded.get(tag)) : SUG_FIRST);
+    wrap.appendChild(grid);
+    if (items.length > shown) {
+      const more = el('button', 'btn pd-more');
+      const label = () => { more.textContent = `Mostrar mais ${Math.min(120, items.length - shown)} (faltam ${items.length - shown})`; };
+      label();
+      more.onclick = () => { addTiles(120); expanded.set(tag, shown); if (shown >= items.length) more.remove(); else label(); };
+      wrap.appendChild(more);
+    }
+    return shown;
   }
   function sugTile(x) {
     const t = el('div', 'pd-tile' + (deskSel.has(sKey(x)) ? ' sel' : ''));
@@ -1090,7 +1135,7 @@ const People = (() => {
       const nm = el('button', 'btn primary', `${icon('edit')}Dar nome (mesma pessoa)`); nm.onclick = () => nameClusters(clusters.map((k) => deskData.cl.find((c) => `c:${c.id}` === k)).filter(Boolean));
       const ig = el('button', 'btn', 'Ignorar'); ig.onclick = () => {
         const cs = clusters.map((k) => deskData.cl.find((c) => `c:${c.id}` === k)).filter(Boolean);
-        vanishCl(clusters); apiPost('people/ignore', null, { faces: cs.flatMap((c) => c.faces) }).then(refresh, (e) => { toast(e.message); refresh(); });
+        vanishCl(clusters); apiPost('people/ignore', null, { faces: cs.flatMap((c) => c.faces), clusters: cs.map((c) => c.id) }).then(refresh, (e) => { toast(e.message); refresh(); });
       };
       b.append(nm, ig);
     } else if (refsSel.length) {
@@ -1173,7 +1218,7 @@ const People = (() => {
       });
       t.addEventListener('dragstart', (ev) => {
         const sel = deskSel.has(t.dataset.key) ? [...deskSel].map((k) => deskData.cl.find((x) => `c:${x.id}` === k)).filter(Boolean) : [c];
-        ev.dataTransfer.setData('text/zv-faces', JSON.stringify(sel.flatMap((x) => x.faces)));
+        ev.dataTransfer.setData('text/zv-faces', JSON.stringify({ faces: sel.flatMap((x) => x.faces), clusters: sel.map((x) => x.id) }));
         ev.dataTransfer.effectAllowed = 'copy';
         t.classList.add('dragging'); document.body.classList.add('pd-dragging');
       });
@@ -1185,7 +1230,7 @@ const People = (() => {
   function vanishCl(keys) { document.querySelectorAll('.pd-main .pd-cl').forEach((t) => { if (keys.includes(t.dataset.key)) { t.classList.add('pp-gone'); setTimeout(() => t.remove(), 180); } }); keys.forEach((k) => deskSel.delete(k)); updateBulk(); }
   function nameClusters(cs) {
     if (!cs.length) return;
-    nameSheet({ faces: cs.flatMap((c) => c.faces), count: cs.reduce((a, c) => a + c.count, 0), videos: cs.reduce((a, c) => a + c.videos, 0) }, null, () => vanishCl(cs.map((c) => `c:${c.id}`)));
+    nameSheet({ faces: cs.flatMap((c) => c.faces), ids: cs.map((c) => c.id), count: cs.reduce((a, c) => a + c.count, 0), videos: cs.reduce((a, c) => a + c.videos, 0) }, null, () => vanishCl(cs.map((c) => `c:${c.id}`)));
   }
 
   // ---------- página da pessoa

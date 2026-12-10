@@ -1118,6 +1118,11 @@ body.cf-light .thumb video.pv.on, body.cf-strong .thumb video.pv.on { opacity: .
   .pd-main .pp-sec h2 { font-size: 18px; }
 }
 .pd-more { margin: 12px 0 4px; }
+/* listas longas: o que está fora da tela não entra no cálculo do desenho (a tela não trava ao atualizar) */
+.pd-sgrp { content-visibility: auto; contain-intrinsic-size: auto 640px; }
+.pd-sgrp > .pd-gh { margin-top: 0; padding-top: 18px; }
+.pd-plist .pd-p { content-visibility: auto; contain-intrinsic-size: auto 44px; }
+.pd-cgrid > .pd-cl { content-visibility: auto; contain-intrinsic-size: auto 220px; }
 
 /* ------------------------------------------------------------- compressor */
 .cz { padding: 4px 20px 12px; }

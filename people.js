@@ -467,6 +467,17 @@ function applyClusterChanges() {
   }
 }
 
+// A tela recebe só os primeiros rostos de cada grupo (a lista completa de 400 grupos passava de 1 MB a cada
+// atualização); ao dar nome ou ignorar ela manda o id do grupo e aqui entram todos os rostos dele.
+const CLUSTER_SHOW = 40;
+function withClusterFaces(b) {
+  if (!Array.isArray(b.clusters) || !b.clusters.length) return b;
+  const by = new Map(faceClusters().map((c) => [c.id, c]));
+  const all = new Set(b.faces || []);
+  for (const id of b.clusters) { const c = by.get(id); if (c) for (const f of c.faces) all.add(f); }
+  return { ...b, faces: [...all] };
+}
+
 // sugestões de tags: pessoas reconhecidas em vídeos que ainda não têm a tag
 async function faceSuggestions() {
   const db = await loadTags();
@@ -494,7 +505,7 @@ function sameQuestions() {
     for (const t of tags) { const v = scoreFor(c._mean, protosOf(t)); if (v > bs) { bs = v; best = t; } }
     const thr = best ? protosOf(best).thr : FACE_MATCH;
     if (best && bs >= thr - 0.12 && bs < thr + 0.05) {
-      out.push({ kind: 'same', tag: best, sim: +bs.toFixed(3), faces: c.faces, sample: c.sample.slice(0, 6), videos: c.videos, id: c.id });
+      out.push({ kind: 'same', tag: best, sim: +bs.toFixed(3), faces: c.faces.slice(0, CLUSTER_SHOW), count: c.count, sample: c.sample.slice(0, 6), videos: c.videos, id: c.id });
     }
     if (out.length >= 30) break;
   }
@@ -563,6 +574,20 @@ const REFS_MAX = 140;         // rostos de referência por pessoa (confirmados +
 // parecido com outro da lista) dá lugar a um rosto novo que traga um visual diferente (ângulo, luz, idade).
 // Assim a pessoa nunca para de ser reforçada, sem a lista crescer sem fim.
 function refRedundancy(E, i) { let m = -1; for (let j = 0; j < E.length; j++) if (j !== i) { const x = dot(E[i], E[j]); if (x > m) m = x; } return m; }
+// o aprendido mais "repetido" de uma lista cheia (comparar todos com todos custa ~10 ms com 140 rostos):
+// guardado até a lista mudar — o cruzamento com as tags testa os mesmos candidatos a cada atualização
+const victimCache = new Map(); // tag -> { key, E, vi, vr }
+function refVictim(tag, refs) {
+  const key = refs.map((x) => (peopleDb.auto[x] ? '+' : '') + x).join(',');
+  const c = victimCache.get(tag);
+  if (c && c.key === key) return c;
+  const E = refs.map((x) => faceById.get(x).face.emb);
+  let vi = -1; let vr = -2;
+  for (let i = 0; i < refs.length; i++) if (peopleDb.auto[refs[i]]) { const r = refRedundancy(E, i); if (r > vr) { vr = r; vi = i; } }
+  const out = { key, E, vi, vr };
+  victimCache.set(tag, out);
+  return out;
+}
 function addRefSmart(tag, ids, auto, max = 2) {
   const refs = (peopleDb.refs[tag] || []).filter((id) => faceById.has(id));
   peopleDb.refs[tag] = refs;
@@ -572,10 +597,8 @@ function addRefSmart(tag, ids, auto, max = 2) {
     if (refs.includes(id) || !faceById.has(id) || peopleDb.ignored[id] || peopleDb.blocked[`${tag}|${id}`]) continue;
     const autoN = refs.reduce((a, x) => a + (peopleDb.auto[x] ? 1 : 0), 0);
     if (refs.length >= REFS_MAX || (auto && autoN >= LEARN_MAX_REFS)) {
-      const E = refs.map((x) => faceById.get(x).face.emb);
+      const { E, vi, vr } = refVictim(tag, refs);
       const newE = faceById.get(id).face.emb;
-      let vi = -1; let vr = -2;
-      for (let i = 0; i < refs.length; i++) if (peopleDb.auto[refs[i]]) { const r = refRedundancy(E, i); if (r > vr) { vr = r; vi = i; } }
       let nr = -1; for (const e of E) { const x = dot(newE, e); if (x > nr) nr = x; }
       if (vi < 0 || (auto && nr >= vr)) continue; // o novo não acrescenta nada de diferente
       delete peopleDb.auto[refs[vi]]; refs.splice(vi, 1);
@@ -906,12 +929,20 @@ function setTags({ db, ver }) {
 
 // ---- rotas de /api/people/* (o servidor confere a senha e lê o corpo; aqui só a lógica)
 const routes = {
-  async persons() {
+  // tudo o que a tela abre de uma vez, num pedido só: as sugestões são calculadas uma vez (antes, a lista de
+  // pessoas e a de sugestões calculavam cada uma) e a tela não dispara seis pedidos a cada atualização
+  async overview() {
+    const qd = await routes.questions();
+    const sg = await faceSuggestions();
+    const { persons } = await routes.persons({}, sg);
+    return { qd, cl: routes.clusters().clusters, sg, persons, am: routes.automarkList() };
+  },
+  async persons(_, sug) {
     // todas as pessoas de uma vez (para a barra lateral): rosto para o avatar e números
     const db = await loadTags();
     const count = {};
     for (const list of Object.values(db.items)) for (const t of list) count[t] = (count[t] || 0) + 1;
-    const sugg = {}; for (const x of await faceSuggestions()) sugg[x.tag] = (sugg[x.tag] || 0) + 1;
+    const sugg = {}; for (const x of sug || await faceSuggestions()) sugg[x.tag] = (sugg[x.tag] || 0) + 1;
     const out = Object.entries(db.tags).filter(([, v]) => v.person).map(([t, v]) => {
       const ids = (peopleDb.refs[t] || []).filter((id) => faceById.has(id));
       const p = ids.length ? protosOf(t) : null;
@@ -948,10 +979,10 @@ const routes = {
     return { learned: r.learned, questions: [...one.values()].slice(0, 100), total: r.questions.length, auto: Object.keys(peopleDb.auto).length, same: sameQuestions() };
   },
   answer: (b) => answerQuestion(b),
-  clusters: () => ({ clusters: faceClusters().slice(0, 400).map(({ _mean, ...c }) => c) }),
+  clusters: () => ({ clusters: faceClusters().slice(0, 400).map(({ _mean, ...c }) => ({ ...c, faces: c.faces.slice(0, CLUSTER_SHOW) })) }),
   suggestions: async () => ({ suggestions: await faceSuggestions() }),
-  name: (b) => nameFaces(b),
-  ignore: (b) => ignoreFaces(b),
+  name: (b) => nameFaces(withClusterFaces(b)),
+  ignore: (b) => ignoreFaces(withClusterFaces(b)),
   person({ tag }) {
     const t = tag || '';
     const ids = (peopleDb.refs[t] || []).filter((id) => faceById.has(id)).slice(0, 60);
@@ -1057,4 +1088,4 @@ main = rpc(parentPort, { handlers, beforeReply: flushPush, onEvent: (name, data)
   flushPush();
 }
 // calcula Pessoas logo depois de ligar (a primeira abertura fica rápida)
-tagsReady.then(() => setTimeout(warmPeople, 5000));
+tagsReady.then(() => setTimeout(warmPeople, 1500));
