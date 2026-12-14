@@ -28,7 +28,7 @@ def readable_error(e):
 
 class SafeSession:
     """Sessão do onnxruntime que não deixa um erro da placa de vídeo derrubar a análise:
-    1) se um lote falha na placa, tenta de novo um rosto por vez (alguns drivers recusam lotes);
+    1) se um lote falha na placa, reduz o lote progressivamente até um rosto por vez;
     2) se continua falhando, faz aquele pedaço no processador;
     3) depois de várias falhas seguidas, passa esse modelo de vez para o processador."""
 
@@ -37,6 +37,7 @@ class SafeSession:
         self.log = log or (lambda m: None)
         self.sess = make_session(path, prefer_gpu)
         self.cpu = None
+        self.batch_limit = None
         self.fails = 0
         self.gpu = self.sess.get_providers()[0] != 'CPUExecutionProvider'
 
@@ -52,21 +53,25 @@ class SafeSession:
     def run(self, names, feeds):
         if not self.gpu:
             return self.sess.run(names, feeds)
-        try:
-            out = self.sess.run(names, feeds)
-            self.fails = 0
-            return out
-        except Exception as e:  # inclui o UnicodeDecodeError do Windows em português
-            msg = readable_error(e)
-        # lote recusado pela placa: um por vez
         name, arr = next(iter(feeds.items()))
-        if len(feeds) == 1 and getattr(arr, 'shape', (1,))[0] > 1:
+        count = arr.shape[0] if len(feeds) == 1 and getattr(arr, 'shape', ()) else 1
+        step = min(count, self.batch_limit or count)
+        while True:
             try:
-                parts = [self.sess.run(names, {name: arr[i:i + 1]}) for i in range(arr.shape[0])]
+                if step == count:
+                    out = self.sess.run(names, feeds)
+                else:
+                    parts = [self.sess.run(names, {name: arr[i:i + step]}) for i in range(0, count, step)]
+                    out = [np.concatenate(outputs) for outputs in zip(*parts)]
+                    # Guarda o limite só após concluir o lote inteiro na GPU.
+                    self.batch_limit = step
                 self.fails = 0
-                return [np.concatenate([p[k] for p in parts]) for k in range(len(parts[0]))]
-            except Exception as e2:
-                msg = readable_error(e2)
+                return out
+            except Exception as exc:
+                if step <= 1:
+                    msg = readable_error(exc)
+                    break
+                step //= 2
         self.fails += 1
         if self.fails >= 3:
             self.gpu = False; self.sess = self._cpu()

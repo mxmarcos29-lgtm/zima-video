@@ -83,7 +83,7 @@ def mem_level(w, h):
 
 def venc_args(enc, codec, q, gop=240, variant=0, fast=False, best=False, src10=False, lowmem=0):
     """Parâmetros do codificador. variant 0 = completo (10 bits e recursos de qualidade);
-    1 = básico (para placas/drivers que recusam algum recurso).
+    1 = básico, 2 = AV1 AMF de 10 bits com quality quando high_quality não está disponível.
     best = qualidade em primeiro lugar (padrão na compressão de verdade: mais lento, não estraga o vídeo);
     fast = trechos de teste da medição."""
     q = int(round(q)); g = str(int(gop or 240))
@@ -104,13 +104,15 @@ def venc_args(enc, codec, q, gop=240, variant=0, fast=False, best=False, src10=F
                 '-x265-params', f'log-level=error:aq-mode=3:no-sao=1:keyint={g}' + (':frame-threads=1' if lowmem else '')]
     if enc == 'libx264':
         return ['-c:v', enc, '-crf', str(q), '-preset', 'slow' if best else 'medium', '-g', g, '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-aq-mode', '3']
-    tenbit = variant == 0 and codec != 'h264'
+    amf_quality = enc == 'av1_amf' and variant == 2
+    tenbit = (variant == 0 or amf_quality) and codec != 'h264'
     if enc.endswith('_amf'):
         qp = min(255, q * 4) if codec == 'av1' else q   # AV1 na AMD usa escala 0–255
         qp_p = min(255, qp + 8) if codec == 'av1' else qp + 2
         out = ['-c:v', enc, '-usage', 'transcoding', '-rc', 'cqp', '-qp_i', str(qp), '-qp_p', str(qp_p), '-g', g]
-        if variant == 0:
-            out += ['-quality', 'high_quality' if (codec == 'av1' and best) else 'quality']
+        if variant == 0 or amf_quality:
+            # A sondagem, a medição VMAF e o arquivo final devem usar o mesmo perfil AMF.
+            out += ['-quality', 'high_quality' if codec == 'av1' and variant == 0 else 'quality']
             if codec == 'av1': out += ['-aq_mode', 'caq']
             else: out += ['-high_motion_quality_boost_enable', '1']
         out += ['-pix_fmt', 'p010le' if tenbit else 'nv12']
@@ -228,7 +230,8 @@ class Compressor:
         key = (enc, codec)
         if key not in self.ok_enc:
             self.ok_enc[key] = None
-            for variant in (0, 1):
+            variants = (0, 2, 1) if enc == 'av1_amf' else (0, 1)
+            for variant in variants:
                 # 1280x720: o AV1 das placas AMD recusa alturas que não são múltiplas de 16 (ex.: 360)
                 cmd = [self.ff, '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=25:d=0.5', '-frames:v', '10']
                 cmd += venc_args(enc, codec, 30, 50, variant) + ['-f', 'null', '-']
@@ -356,8 +359,15 @@ class Compressor:
             cmd = [self.ff, '-hide_banner', '-loglevel', 'error', '-y', '-ss', f'{t:.2f}', *self._input_args(url),
                    '-t', f'{length:.2f}', '-map', '0:v:0', '-c', 'copy', '-an', '-sn', '-dn', f]
             rc, _ = self._run_ff(cmd, timeout=300)
-            if rc != 0 or not os.path.exists(f) or os.path.getsize(f) <= 1000:
-                raise RuntimeError(f'não foi possível extrair a amostra {i + 1} de {len(points)} para medir VMAF')
+            try:
+                valid = rc == 0 and os.path.getsize(f) > 1000
+            except FileNotFoundError:
+                valid = False
+            if not valid:
+                # Uma seleção parcial pode esconder justamente o trecho mais difícil.
+                self.say(f'Amostra {i + 1} de {len(points)} indisponível. '
+                         'Continuando sem VMAF com o ajuste padrão do nível de qualidade.')
+                return []
             out.append(f)
         return out
 

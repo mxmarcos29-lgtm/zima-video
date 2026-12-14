@@ -11,7 +11,7 @@
 | Agrupamento | Um índice por quadro identifica as trilhas incompatíveis. Cada união atualiza apenas as médias afetadas. | A busca do maior valor continua percorrendo uma matriz quadrática. |
 | Identificação | O servidor calcula a semelhança com o centro uma vez e interrompe a comparação negativa ao confirmar a penalidade. | Modelos, limiares, margem entre pessoas parecidas e decisões manuais foram preservados. |
 | Compressão | O ajudante mantém um arquivo de teste por vez e reaproveita os trechos originais se o teste na GPU falhar. A CPU mede novamente. | A troca após falha da codificação completa ainda exige nova extração. |
-| VMAF | Se a medição estiver ativa e disponível, falhas na extração, processo interrompido, relatório sem quadros ou notas inválidas impedem o uso da medição. | Um erro de leitura pode exigir repetir o trabalho. Sem libvmaf, o ajuste típico continua disponível. No NAS a nota não é medida. |
+| VMAF | Se faltar algum trecho ou ele for pequeno demais, o Ajudante avisa e comprime com o ajuste padrão do nível escolhido, sem atribuir nota. O mesmo ajuste vale sem libvmaf. | A meta VMAF fica sem confirmação nesses casos. Relatórios inválidos continuam sendo rejeitados. No NAS a nota não é medida. |
 
 ## Evidência e limites
 

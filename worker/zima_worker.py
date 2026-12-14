@@ -520,11 +520,16 @@ class Helper:
             while done_pts < len(times):
                 self._wait_if_paused()
                 par = max(1, min(int(self.cfg.get('parallel', 8)), LEVELS[self.level]['parallel']))
-                if mem_tight():   # memória do PC quase cheia: um leitor só, sem adiantar trechos
+                tight = mem_tight()
+                if tight:   # memória do PC quase cheia: um leitor só, sem adiantar trechos
                     par = 1
-                while nxt < len(times) and len(pending) < par * 2:   # o PC tem memória: adianta até 2 trechos por leitor
+                # Cada submit pode abrir um ffmpeg. Respeita o limite mesmo nos níveis Leve e Médio.
+                while nxt < len(times) and len(pending) < par:
                     pending.append(ex.submit(self._grab_burst, url, times[nxt])); nxt += 1
                 burst = pending.popleft().result()
+                # Repõe o leitor concluído enquanto a GPU analisa a rajada, sem duplicar a fila.
+                if not tight and nxt < len(times) and len(pending) < par:
+                    pending.append(ex.submit(self._grab_burst, url, times[nxt])); nxt += 1
                 tb = time.time()
                 found = self.eng.analyze_many([img for _, img in burst]) if burst else []
                 prev = []  # (índice da trilha, índice do rosto) no quadro anterior da rajada
