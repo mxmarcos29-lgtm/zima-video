@@ -171,3 +171,46 @@ test('Pessoas: quadro do rosto vindo do ajudante e nome repetido nos arquivos vi
   const ov2 = JSON.parse((await adm('/api/people/overview')).body);
   assert.ok(!ov2.qd.questions.some((x) => x.kind === 'isname' && x.tag === 'Carla Dias'));
 });
+
+test('Pessoas: grupo grande nomeado não volta para "Rostos sem nome" e pastas excluídas respondem na hora', async () => {
+  const login = await req('/api/admin/login', { body: { password: 'adm' } });
+  const cookie = login.headers['set-cookie'][0].split(';')[0];
+  const adm = (p, o = {}) => req(p, { ...o, headers: { cookie, ...(o.headers || {}) } });
+  const tok = JSON.parse((await adm('/api/people/worker-token', { body: { name: 'teste3' } })).body).token;
+  fs.mkdirSync(path.join(media, 'Grupo'), { recursive: true });
+  const emb = new Float32Array(512); emb[20] = 1;
+  const b64 = Buffer.from(emb.buffer).toString('base64');
+  // 120 vídeos com a mesma pessoa: bem mais rostos do que os 24 que viram referência (e do que o cruzamento com as tags aprende)
+  for (let i = 0; i < 120; i++) {
+    fs.writeFileSync(path.join(media, 'Grupo', `v${i}.mp4`), Buffer.alloc(1000, 7));
+    const r = await req('/api/worker/result', { auth: false, headers: { authorization: 'Bearer ' + tok }, body: { path: `Grupo/v${i}.mp4`, key: 'k', frames: 10, v: 2, faces: [{ emb: b64, t: 1, score: 0.9 - i / 1000, n: 1, group: 0, q: 0.8 }], groups: [{ g: 0, tpl: b64, q: 0.8, n: 1 }] } });
+    assert.equal(r.status, 200, String(r.body));
+  }
+  const ov = JSON.parse((await adm('/api/people/overview')).body);
+  const c = ov.cl.find((x) => x.videos >= 100);
+  assert.ok(c, JSON.stringify(ov.cl.map((x) => x.videos)));
+  const r = await adm('/api/people/name', { body: { faces: c.faces, clusters: [c.id], name: 'Pessoa Grande', apply: true } });
+  assert.equal(r.status, 200, String(r.body));
+  await adm('/api/people/overview'); // o cruzamento com as tags aprende mais rostos da pessoa (no máximo 80)
+  // chega uma sósia (rosto muito parecido) e vira outra pessoa: os vídeos do grupo que não viraram referência
+  // passam a empatar entre as duas e deixam de ser reconhecidos sozinhos
+  const e2 = new Float32Array(512); e2[20] = 0.96; e2[21] = 0.28;
+  fs.writeFileSync(path.join(media, 'Grupo', 'sosia.mp4'), Buffer.alloc(1000, 7));
+  const b2 = Buffer.from(e2.buffer).toString('base64');
+  await req('/api/worker/result', { auth: false, headers: { authorization: 'Bearer ' + tok }, body: { path: 'Grupo/sosia.mp4', key: 'k', frames: 10, v: 2, faces: [{ emb: b2, t: 1, score: 0.9, n: 1, group: 0, q: 0.8 }], groups: [{ g: 0, tpl: b2, q: 0.8, n: 1 }] } });
+  const sg = JSON.parse((await adm('/api/people/overview')).body).sg.find((x) => x.path === 'Grupo/sosia.mp4');
+  assert.ok(sg);
+  assert.equal((await adm('/api/people/name', { body: { faces: [sg.face], name: 'Sósia', apply: true } })).status, 200);
+  const ov2 = JSON.parse((await adm('/api/people/overview')).body);
+  // nenhum pedaço do grupo nomeado volta (os outros testes só têm grupos de até 3 vídeos)
+  assert.deepEqual(ov2.cl.filter((x) => x.videos > 3).map((x) => x.videos), []);
+  // pessoas parecidas com um grupo (a tela de dar nome mostra com foto)
+  const like = JSON.parse((await adm('/api/people/like', { body: { faces: c.faces.slice(0, 3) } })).body).like;
+  assert.equal(like[0].tag, 'Pessoa Grande');
+  assert.ok(like[0].likely);
+  // excluir pasta: a lista já volta atualizada
+  const ex = JSON.parse((await adm('/api/people/exclude', { body: { path: 'Grupo', on: true, kind: 'faces' } })).body);
+  assert.deepEqual(ex.excluded, ['Grupo']);
+  const ex2 = JSON.parse((await adm('/api/people/exclude', { body: { path: 'Grupo', on: false, kind: 'faces' } })).body);
+  assert.deepEqual(ex2.excluded, []);
+});

@@ -1574,6 +1574,15 @@ try {
   for (const k of ['nameIgnored', 'nameRejected']) pstate[k] = j[k] || {};
   pstate.people = Object.keys(j.refs || {}).length;
 } catch { /* vazio */ }
+// pastas excluídas mudam aqui na hora (a resposta não espera a thread, que pode estar ocupada calculando);
+// até a thread confirmar, as mudanças pendentes são reaplicadas sobre o estado que ela manda
+const exclOverlay = [];
+function applyExclOverlay() {
+  for (const { list, rel, on } of exclOverlay) {
+    const set = new Set(pstate[list]); if (on) set.add(rel); else set.delete(rel);
+    pstate[list] = [...set].sort(ptSort);
+  }
+}
 const underAny = (list, rel) => list.some((x) => rel === x || rel.startsWith(x + '/'));
 const faceExcluded = (rel) => underAny(pstate.excluded, rel);
 const nameExcluded = (rel) => underAny(pstate.nameExcluded, rel);
@@ -1588,7 +1597,7 @@ function startEngine() {
     onEvent(name, data) {
       if (name === 'ready') { faceMeta.clear(); for (const [k, v] of Object.entries(data)) faceMeta.set(k, v); engineReadyResolve(); }
       else if (name === 'meta') { for (const [k, v] of Object.entries(data)) { if (v) faceMeta.set(k, v); else faceMeta.delete(k); } }
-      else if (name === 'state') Object.assign(pstate, data);
+      else if (name === 'state') { Object.assign(pstate, data); applyExclOverlay(); }
     },
   });
   engine = link;
@@ -2502,7 +2511,7 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, await peopleCall('route', name, Object.fromEntries(q)));
       }
       case '/api/people/apply': case '/api/people/answer': case '/api/people/name': case '/api/people/ignore':
-      case '/api/people/reject': case '/api/people/reset-auto': case '/api/people/unlink': case '/api/people/name-reject': case '/api/people/name-noface': {
+      case '/api/people/reject': case '/api/people/reset-auto': case '/api/people/unlink': case '/api/people/name-reject': case '/api/people/name-noface': case '/api/people/like': {
         await requireAdmin(req); const b = await readBody(req);
         const name = { 'reset-auto': 'resetAuto', 'name-reject': 'nameReject', 'name-noface': 'nameNoFace' }[p.slice('/api/people/'.length)] || p.slice('/api/people/'.length);
         const r = await peopleCall('route', name, b);
@@ -2544,7 +2553,12 @@ const server = http.createServer(async (req, res) => {
         const r = relOf(resolveSafe(b.path || ''));
         const st = await statSafe(path.join(ROOT, r));
         if (b.on && (!r || !st || !st.isDirectory())) throw new HttpError(400, r ? 'Pasta não encontrada' : 'Escolha uma pasta');
-        const lists = await peopleCall('setExclude', list, r, !!b.on);
+        const op = { list, rel: r, on: !!b.on };
+        exclOverlay.push(op); applyExclOverlay();
+        const done = () => { const i = exclOverlay.indexOf(op); if (i >= 0) exclOverlay.splice(i, 1); };
+        peopleCall('setExclude', list, r, !!b.on).then((x) => { done(); Object.assign(pstate, { excluded: x.excluded, nameExcluded: x.names, compressExcluded: x.compress }); applyExclOverlay(); },
+          (e) => { console.warn('[pessoas] pastas excluídas não gravadas:', e.message); done(); });
+        const lists = { excluded: pstate.excluded, names: pstate.nameExcluded, compress: pstate.compressExcluded };
         let cancelled = 0;
         if (list === 'compressExcluded' && b.on) {
           // o que ainda estava na fila dessa pasta sai da fila

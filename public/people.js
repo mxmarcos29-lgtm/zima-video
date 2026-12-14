@@ -132,6 +132,7 @@ const People = (() => {
     if (isDesk()) return renderDesk(body);
     // as perguntas vêm primeiro: o cruzamento com as tags pode aprender rostos e mudar grupos/sugestões
     const o = await api('people/overview');
+    o.cl = visibleCl(o.cl); o.qd.same = visibleCl(o.qd.same || []);
     const { st, qd: qs0, am } = o; const cl = { clusters: o.cl }; const sg = { suggestions: o.sg };
     if (qs0.learned) toast(`Aprendi ${qs0.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
@@ -193,8 +194,8 @@ const People = (() => {
     s2.appendChild(el('h2', '', `Rostos sem nome${cl.clusters.length ? ` <small>${cl.clusters.length} grupos</small>` : ''}`));
     if (!cl.clusters.length) s2.appendChild(el('div', 'pp-note', st.analyzed ? 'Todos os rostos encontrados já têm nome (ou foram ignorados).' : 'Os grupos aparecem aqui conforme o ajudante analisa os vídeos.'));
     const grid = el('div', 'pp-grid');
-    for (const c of cl.clusters) {
-      const g = el('button', 'pp-group');
+    for (const c of visibleCl(cl.clusters)) {
+      const g = el('button', 'pp-group'); g.dataset.cl = c.id;
       g.innerHTML = `<div class="pp-faces">${c.sample.slice(0, 4).map((id) => `<img data-crop="${id}" alt="" loading="lazy">`).join('')}</div><div class="pp-g-n">${c.videos} vídeo${c.videos > 1 ? 's' : ''}</div>`;
       g.onclick = () => nameSheet(c, g);
       grid.appendChild(g);
@@ -220,9 +221,24 @@ const People = (() => {
 
   // ids dos grupos sem nome (a tela só tem os primeiros rostos de cada um; o servidor completa pelo id)
   const clIds = (c) => c.ids || (c.id ? [c.id] : []);
+  // grupos que você acabou de nomear/ignorar: some na hora e não volta, mesmo se uma atualização que já estava a
+  // caminho (calculada antes de salvar) ainda trouxer o grupo
+  const hiddenCl = new Map(); // id do grupo -> até quando esconder
+  const hideCl = (ids) => { for (const id of ids) hiddenCl.set(id, Date.now() + 120000); };
+  const visibleCl = (list) => { const now = Date.now(); for (const [k, t] of hiddenCl) if (t < now) hiddenCl.delete(k); return hiddenCl.size ? list.filter((c) => !hiddenCl.has(c.id)) : list; };
+  const personFace = (tag) => (Tags.byName[tag] || {}).face || ((deskData && deskData.persons.find((x) => x.tag === tag)) || {}).face || null;
+  const personAv = (t, cls = '') => `<span class="pp-avatar ${cls}" style="--c:${t.color || '#888'}">${personFace(t.name) ? `<img data-crop="${personFace(t.name)}" alt="" loading="lazy">` : ''}</span>`;
   // dar nome a um grupo de rostos
   function nameSheet(c, tile, onDone) {
-    const gone = () => { if (tile) { tile.classList.add('pp-gone'); setTimeout(() => tile.remove(), 200); } if (onDone) onDone(); };
+    const gone = () => {
+      hideCl(clIds(c));
+      // a tela pode ter sido redesenhada enquanto você digitava: tira o grupo pelo id, não só o quadro antigo
+      const keys = clIds(c).map((id) => `c:${id}`);
+      if (tile) tile.classList.add('pp-gone');
+      document.querySelectorAll('.pp-body [data-cl], .pp-body .pd-cl').forEach((t) => { if (keys.includes(t.dataset.key) || clIds(c).includes(t.dataset.cl)) t.classList.add('pp-gone'); });
+      setTimeout(() => document.querySelectorAll('.pp-body .pp-gone').forEach((t) => t.remove()), 200);
+      if (onDone) onDone();
+    };
     Sheet.open((b) => {
       Sheet.header(b, 'Quem é?');
       const faces = el('div', 'pp-sheet-faces');
@@ -231,14 +247,52 @@ const People = (() => {
       faces.onclick = (ev) => { const im = ev.target.closest('img'); if (im) zoom(ids12, +im.dataset.i); };
       b.appendChild(faces);
       b.appendChild(el('div', 'sheet-note', `${c.count} rosto(s) em ${c.videos} vídeo(s). Ao salvar, a pessoa é marcada nesses vídeos e os rostos viram referência para reconhecer a pessoa nos outros vídeos.`));
-      const f = el('form', 'login-form');
-      f.innerHTML = '<input type="text" list="pp-persons" placeholder="Nome da pessoa" maxlength="40" required><datalist id="pp-persons"></datalist><button class="btn primary">Salvar</button><div class="login-err"></div>';
-      $('datalist', f).innerHTML = persons().map((t) => `<option value="${esc(t.name)}">`).join('');
+      // pessoas já cadastradas mais parecidas com este grupo, com foto (toque para escolher)
+      const like = el('div', 'pp-like');
+      b.appendChild(like);
+      const f = el('form', 'login-form pp-nameform');
+      f.innerHTML = '<div class="pp-ac-wrap"><input type="text" placeholder="Nome da pessoa" maxlength="40" required autocomplete="off" spellcheck="false"><div class="pp-ac hidden" role="listbox"></div></div><button class="btn primary">Salvar</button><div class="login-err"></div>';
+      const inp = $('input', f); const ac = $('.pp-ac', f); const btn = $('button.btn', f);
+      const all = persons();
+      let opts = []; let hi = -1;
+      const setBtn = () => { const t = all.find((x) => Tags.key(x.name) === Tags.key(inp.value)); btn.textContent = t ? `Salvar como ${t.name}` : inp.value.trim() ? 'Criar pessoa' : 'Salvar'; };
+      const pick = (name) => { inp.value = name; ac.classList.add('hidden'); setBtn(); inp.focus(); };
+      const paint = () => { ac.querySelectorAll('.pp-ac-i').forEach((x, i) => x.classList.toggle('on', i === hi)); };
+      const showAc = () => {
+        const k = Tags.key(inp.value.trim());
+        if (!k) { ac.classList.add('hidden'); opts = []; return; }
+        const score = (t) => { const ks = [t.name, ...(t.aliases || [])].map((x) => Tags.key(x)); return ks.some((x) => x.startsWith(k)) ? 0 : ks.some((x) => x.split(' ').some((w) => w.startsWith(k))) ? 1 : ks.some((x) => x.includes(k)) ? 2 : 9; };
+        opts = all.map((t) => [score(t), t]).filter((x) => x[0] < 9).sort((a, b) => a[0] - b[0] || collator.compare(a[1].name, b[1].name)).slice(0, 8).map((x) => x[1]);
+        if (opts.length === 1 && Tags.key(opts[0].name) === k) opts = [];
+        hi = -1;
+        ac.innerHTML = opts.map((t, i) => `<button type="button" class="pp-ac-i" data-i="${i}">${personAv(t, 'pp-ac-av')}<span>${esc(t.name)}${(t.aliases || []).length ? ` <small>${esc(t.aliases.slice(0, 2).join(', '))}</small>` : ''}</span><small>${t.count} vídeo(s)</small></button>`).join('');
+        ac.classList.toggle('hidden', !opts.length);
+      };
+      ac.addEventListener('mousedown', (ev) => ev.preventDefault()); // não tira o foco do campo
+      ac.onclick = (ev) => { const x = ev.target.closest('.pp-ac-i'); if (x) pick(opts[+x.dataset.i].name); };
+      inp.addEventListener('input', () => { showAc(); setBtn(); });
+      inp.addEventListener('keydown', (ev) => {
+        if (ac.classList.contains('hidden') || !opts.length) return;
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); hi = (hi + 1) % opts.length; paint(); }
+        else if (ev.key === 'ArrowUp') { ev.preventDefault(); hi = (hi - 1 + opts.length) % opts.length; paint(); }
+        else if (ev.key === 'Enter' && hi >= 0) { ev.preventDefault(); pick(opts[hi].name); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); ac.classList.add('hidden'); }
+      });
+      inp.addEventListener('blur', () => setTimeout(() => ac.classList.add('hidden'), 150));
+      if (all.length) {
+        apiPost('people/like', null, { clusters: clIds(c), faces: c.faces.slice(0, 40) }).then((r) => {
+          const list = (r.like || []).map((x) => ({ ...x, t: all.find((t) => t.name === x.tag) })).filter((x) => x.t);
+          if (!list.length) return;
+          like.innerHTML = `<div class="pp-like-h">${list[0].likely ? 'Parece com' : 'Mais parecidos'}</div><div class="pp-like-l">${list.map((x, i) => `<button type="button" class="pp-like-i${x.likely ? ' likely' : ''}" data-i="${i}" title="${pct(x.sim)} parecido">${personAv(x.t, 'pp-like-av')}<span>${esc(x.tag)}</span><small>${pct(x.sim)}</small></button>`).join('')}</div>`;
+          like.onclick = (ev) => { const x = ev.target.closest('.pp-like-i'); if (x) pick(list[+x.dataset.i].tag); };
+        }).catch(() => {});
+      }
       f.onsubmit = async (ev) => {
         ev.preventDefault();
-        const btn = $('button', f); btn.disabled = true;
+        if (!inp.value.trim()) return;
+        btn.disabled = true;
         try {
-          const r = await apiPost('people/name', null, { faces: c.faces, clusters: clIds(c), name: $('input', f).value, apply: true });
+          const r = await apiPost('people/name', null, { faces: c.faces, clusters: clIds(c), name: inp.value, apply: true });
           Tags.apply(r); Sheet.close(); gone(); toast(`“${r.tag}” salvo`); refresh();
         } catch (e) { btn.disabled = false; $('.login-err', f).textContent = e.message; }
       };
@@ -247,7 +301,7 @@ const People = (() => {
         Sheet.close(); gone();
         apiPost('people/ignore', null, { faces: c.faces, clusters: clIds(c) }).then(refresh, (e) => { toast(e.message); refresh(); });
       } });
-      if (!IS_TOUCH) setTimeout(() => $('input', f).focus(), 60);
+      if (!IS_TOUCH) setTimeout(() => inp.focus(), 60);
     });
   }
 
@@ -787,8 +841,9 @@ const People = (() => {
       const r = await apiPost('people/exclude', null, { path: p, on, kind });
       excl.faces = r.excluded; excl.names = r.names || []; excl.compress = r.compress || [];
       toast(`“${basename(p) || 'Início'}” ${on ? KINDS[kind].off : KINDS[kind].on}${r.cancelled ? ` · ${r.cancelled} vídeo(s) saíram da fila` : ''}`);
-      if (open) render();
-    } catch (e) { toast(e.message); }
+      if (open) refresh(); // por trás, sem apagar a tela
+      return true;
+    } catch (e) { toast(e.message); return false; }
   }
   // linhas no menu ⋮ de uma pasta (modo administrador)
   function folderRow(b, e) {
@@ -808,7 +863,12 @@ const People = (() => {
       Sheet.header(b, k.title);
       b.appendChild(el('div', 'sheet-note', k.note));
       if (!list.length) b.appendChild(el('div', 'sheet-note', 'Nenhuma pasta excluída.'));
-      for (const p of list) Sheet.row(b, { ico: 'folder', label: p || 'Início', value: 'Incluir de novo', onClick: async () => { await setExcluded(p, false, kind); excludedSheet(kind); } });
+      for (const p of list) {
+        const r = Sheet.row(b, { ico: 'folder', label: p || 'Início', value: 'Incluir de novo', onClick: async () => {
+          if (r.disabled) return; r.disabled = true; $('.val', r).textContent = 'Incluindo…';
+          if (await setExcluded(p, false, kind)) excludedSheet(kind); else { r.disabled = false; $('.val', r).textContent = 'Incluir de novo'; }
+        } });
+      }
       Sheet.row(b, { ico: 'add', label: 'Excluir uma pasta…', onClick: () => pickFolder(B.tagView ? '' : B.path, kind) });
     });
   }
@@ -820,7 +880,11 @@ const People = (() => {
       Sheet.header(b, cur ? basename(cur) : 'Início', cur ? () => pickFolder(dirname(cur), kind) : () => excludedSheet(kind));
       if (cur) {
         const on = isExcluded(cur, kind);
-        Sheet.row(b, { ico: on ? 'check' : 'close', label: on ? 'Esta pasta já está excluída' : KINDS[kind].pick, onClick: on ? null : async () => { await setExcluded(cur, true, kind); excludedSheet(kind); } });
+        const r = Sheet.row(b, { ico: on ? 'check' : 'close', label: on ? 'Esta pasta já está excluída' : KINDS[kind].pick, onClick: on ? null : async () => {
+          if (r.disabled) return; r.disabled = true; $('.lbl', r).textContent = 'Excluindo…';
+          if (await setExcluded(cur, true, kind)) excludedSheet(kind); else { r.disabled = false; $('.lbl', r).textContent = KINDS[kind].pick; }
+        } });
+        if (!on) r.classList.add('pp-pick-row');
       }
       if (!items.length) b.appendChild(el('div', 'sheet-note', 'Sem subpastas.'));
       for (const d of items) Sheet.row(b, { ico: 'folder', label: d.name, value: isExcluded(d.path, kind) ? 'excluída' : null, chevron: true, onClick: () => pickFolder(d.path, kind) });
@@ -970,7 +1034,7 @@ const People = (() => {
     const acts = el('div', 'pp-actions');
     const yes = el('button', 'btn primary', `${icon('check')}Sim, é ${esc(q.tag)}`);
     const no = el('button', 'btn', `${icon('close')}Não é`);
-    yes.onclick = () => { card.classList.add('pp-gone'); apiPost('people/name', null, { faces: q.faces, clusters: clIds(q), name: q.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${q.tag}`); refresh(); }, (e) => { card.classList.remove('pp-gone'); toast(e.message); }); };
+    yes.onclick = () => { card.classList.add('pp-gone'); hideCl(clIds(q)); apiPost('people/name', null, { faces: q.faces, clusters: clIds(q), name: q.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${q.tag}`); refresh(); }, (e) => { card.classList.remove('pp-gone'); toast(e.message); }); };
     no.onclick = () => { card.classList.add('pp-gone'); apiPost('people/reject', null, { tag: q.tag, faces: q.faces.slice(0, 30) }).then(refresh, (e) => { card.classList.remove('pp-gone'); toast(e.message); }); };
     acts.append(yes, no); card.appendChild(acts);
     return card;
@@ -995,6 +1059,7 @@ const People = (() => {
 
   async function renderDesk(body) {
     const o = await api('people/overview');
+    o.cl = visibleCl(o.cl); o.qd.same = visibleCl(o.qd.same || []);
     if (o.qd.learned) toast(`Aprendi ${o.qd.learned} rosto(s) a partir das pessoas já marcadas nos vídeos`);
     await Tags.load();
     deskData = o;
@@ -1063,6 +1128,7 @@ const People = (() => {
           ev.preventDefault(); b.classList.remove('drop');
           let d; try { d = JSON.parse(ev.dataTransfer.getData('text/zv-faces')); } catch { return; }
           document.querySelectorAll('.pd-cl.dragging, .pd-cl.sel').forEach((t) => t.classList.add('pp-gone'));
+          hideCl(d.clusters || []);
           apiPost('people/name', null, { faces: d.faces || [], clusters: d.clusters || [], name: p.tag, apply: true }).then((r) => { Tags.apply(r); toast(`Aprendido: ${p.tag}`); deskSel.clear(); refresh(); }, (e) => { toast(e.message); refresh(); });
         });
         list.appendChild(b);
@@ -1330,7 +1396,7 @@ const People = (() => {
     }
     return grid;
   }
-  function vanishCl(keys) { document.querySelectorAll('.pd-main .pd-cl').forEach((t) => { if (keys.includes(t.dataset.key)) { t.classList.add('pp-gone'); setTimeout(() => t.remove(), 180); } }); keys.forEach((k) => deskSel.delete(k)); updateBulk(); }
+  function vanishCl(keys) { hideCl(keys.map((k) => String(k).replace(/^c:/, ''))); document.querySelectorAll('.pd-main .pd-cl').forEach((t) => { if (keys.includes(t.dataset.key)) { t.classList.add('pp-gone'); setTimeout(() => t.remove(), 180); } }); keys.forEach((k) => deskSel.delete(k)); updateBulk(); }
   function nameClusters(cs) {
     if (!cs.length) return;
     nameSheet({ faces: cs.flatMap((c) => c.faces), ids: cs.map((c) => c.id), count: cs.reduce((a, c) => a + c.count, 0), videos: cs.reduce((a, c) => a + c.videos, 0) }, null, () => vanishCl(cs.map((c) => `c:${c.id}`)));

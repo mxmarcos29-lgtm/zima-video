@@ -48,7 +48,9 @@ fs.mkdirSync(path.join(PEOPLE_DIR, 'f'), { recursive: true });
 
 const faceVideos = new Map(); // path -> { key, at, frames, faces: [{ id, t, score, n, emb: Float32Array }] }
 const faceById = new Map();   // id -> { path, face }
-let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [], autoMarked: {}, autoMark: true, nameNoFace: {} };
+let peopleDb = { refs: {}, ignored: {}, excluded: [], auto: {}, neg: {}, answered: {}, blocked: {}, notPerson: {}, nameExcluded: [], nameIgnored: {}, nameRejected: {}, compressExcluded: [], autoMarked: {}, autoMark: true, nameNoFace: {}, named: {} };
+// named: rosto -> pessoa (todos os rostos de um grupo que você nomeou; só os melhores viram referência,
+//   mas nenhum volta para "Rostos sem nome")
 // nameNoFace: chave do nome -> 1 (o usuário disse que o rosto em comum dos vídeos com esse nome não é a pessoa)
 // autoMarked: 'caminho|pessoa' -> { at, face, sim } (vídeos marcados sozinhos, com muita certeza; dá para desfazer);
 // autoMark: liga/desliga a marcação automática
@@ -116,7 +118,7 @@ function indexFaces(rel, rec) {
       }
     }
   } catch { /* sem dados */ }
-  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [], autoMarked: j.autoMarked || {}, autoMark: j.autoMark !== false, nameNoFace: j.nameNoFace || {} }; } catch { /* vazio */ }
+  try { const j = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8')); peopleDb = { refs: j.refs || {}, ignored: j.ignored || {}, excluded: j.excluded || [], auto: j.auto || {}, neg: j.neg || {}, answered: j.answered || {}, blocked: j.blocked || {}, notPerson: j.notPerson || {}, nameExcluded: j.nameExcluded || [], nameIgnored: j.nameIgnored || {}, nameRejected: j.nameRejected || {}, compressExcluded: j.compressExcluded || [], autoMarked: j.autoMarked || {}, autoMark: j.autoMark !== false, nameNoFace: j.nameNoFace || {}, named: j.named || {} }; } catch { /* vazio */ }
 })();
 async function saveFaceVideo(rel, rec) {
   const file = videoFile(rel);
@@ -145,7 +147,7 @@ async function peopleTagRenamed(from, to) {
     delete peopleDb.blocked[key];
     if (to) peopleDb.blocked[`${to}|${key.slice(i + 1)}`] = 1;
   }
-  for (const [id, t] of Object.entries(peopleDb.auto)) if (t === from) { if (to) peopleDb.auto[id] = to; else delete peopleDb.auto[id]; }
+  for (const k of ['auto', 'named']) for (const [id, t] of Object.entries(peopleDb[k])) if (t === from) { if (to) peopleDb[k][id] = to; else delete peopleDb[k][id]; }
   delete peopleDb.notPerson[from];
   if (!peopleDb.refs[from]) { await savePeople(); return; }
   if (to) peopleDb.refs[to] = [...new Set([...(peopleDb.refs[to] || []), ...peopleDb.refs[from]])];
@@ -311,6 +313,8 @@ function bestOf(row, tags) {
   return { tag, sim };
 }
 const allIgnored = (row) => row.ids.every((id) => peopleDb.ignored[id]);
+// rosto de um grupo que você nomeou (a pessoa ainda existe e o rosto não foi tirado dela depois)
+const namedTo = (id) => { const t = peopleDb.named[id]; return t && peopleDb.refs[t] && !peopleDb.blocked[`${t}|${id}`] ? t : null; };
 
 
 // ===================================================================== cruzamento por vídeo
@@ -401,7 +405,7 @@ function faceClusters() {
   const asg = allAssignments();
   const named = new Set(Object.values(peopleDb.refs).flat());
   clusterCache = clusterBase.clusters.map((c) => {
-    const rows = c.rows.filter((r) => !allIgnored(r) && !r.ids.some((id) => named.has(id)) && !asg.has(r.key));
+    const rows = c.rows.filter((r) => !faceExcluded(r.rel) && !allIgnored(r) && !r.ids.some((id) => named.has(id) || namedTo(id)) && !asg.has(r.key));
     if (!rows.length) return null;
     const faces = rows.flatMap((r) => r.ids.filter((id) => !peopleDb.ignored[id]));
     const q = Math.max(...rows.map((r) => r.q || 0.6));
@@ -413,7 +417,7 @@ function buildClusterBase() {
   const pv = peopleVer;
   const asg = allAssignments();
   const named = new Set(Object.values(peopleDb.refs).flat());
-  const pool = allRows().filter((r) => !allIgnored(r) && !r.ids.some((id) => named.has(id)) && !asg.has(r.key) && (r.q == null || r.q >= 0.3));
+  const pool = allRows().filter((r) => !allIgnored(r) && !r.ids.some((id) => named.has(id) || namedTo(id)) && !asg.has(r.key) && (r.q == null || r.q >= 0.3));
   pool.sort((a, b) => (b.q || 0.6) * Math.log2(1 + b.n) - (a.q || 0.6) * Math.log2(1 + a.n));
   const clusters = [];
   for (const r of pool) placeRow(clusters, r);
@@ -466,7 +470,7 @@ function applyClusterChanges() {
   for (const rel of rels) {
     if (!faceVideos.has(rel) || faceExcluded(rel) || inCacheRel(rel)) continue;
     for (const r of rowsOf(rel)) {
-      if (allIgnored(r) || r.ids.some((id) => named.has(id)) || asg.has(r.key) || (r.q != null && r.q < 0.3)) continue;
+      if (allIgnored(r) || r.ids.some((id) => named.has(id) || namedTo(id)) || asg.has(r.key) || (r.q != null && r.q < 0.3)) continue;
       placeRow(clusterBase.clusters, r);
     }
   }
@@ -555,7 +559,7 @@ async function nameFaces({ faces, name, apply = true }) {
   const perVid = {};
   const refs = ids.map((id) => faceById.get(id)).sort((a, b) => b.face.score - a.face.score)
     .filter((x) => (perVid[x.path] = (perVid[x.path] || 0) + 1) <= 3).slice(0, 24).map((x) => x.face.id);
-  for (const id of ids) { delete peopleDb.ignored[id]; delete peopleDb.blocked[`${t}|${id}`]; }
+  for (const id of ids) { delete peopleDb.ignored[id]; delete peopleDb.blocked[`${t}|${id}`]; peopleDb.named[id] = t; }
   for (const id of refs) if ((peopleDb.refs[t] || []).includes(id)) delete peopleDb.auto[id];
   addRefSmart(t, refs, false, refs.length);
   await savePeople();
@@ -1154,6 +1158,22 @@ const routes = {
       frame: fr ? fr.id : null, ft: fr ? fr.t : null, fb: fr ? fr.fb || null : null, own: fr === f.face };
   },
   // rosto em comum dos vídeos de cada nome (a aba "Pelo nome do arquivo" mostra ao lado do nome)
+  // pessoas mais parecidas com um grupo sem nome (a tela de dar nome mostra com foto, a mais provável primeiro)
+  like(b) {
+    const by = new Map(faceClusters().map((c) => [c.id, c]));
+    const cs = (b.clusters || []).map((id) => by.get(id)).filter((c) => c && c._mean);
+    let mean = null;
+    if (cs.length) { const sum = new Float32Array(512); for (const c of cs) for (let i = 0; i < 512; i++) sum[i] += c._mean[i] * c.faces.length; mean = normalized(sum); }
+    else {
+      const fs = (b.faces || []).slice(0, 40).map((id) => faceById.get(id)).filter(Boolean);
+      if (!fs.length) return { like: [] };
+      const sum = new Float32Array(512); for (const f of fs) for (let i = 0; i < 512; i++) sum[i] += f.face.emb[i];
+      mean = normalized(sum);
+    }
+    const out = refTags().map((t) => { const p = protosOf(t); return { tag: t, sim: scoreFor(mean, p), thr: p.thr }; })
+      .filter((x) => x.sim >= x.thr - 0.2).sort((x, y) => y.sim - x.sim).slice(0, 6);
+    return { like: out.map((x) => ({ tag: x.tag, sim: +x.sim.toFixed(3), likely: x.sim >= x.thr - 0.06 })) };
+  },
   nameEvidence: (b) => ({ names: (b.names || []).slice(0, 80).map((keys) => { try { return nameEvidence(keys); } catch { return null; } }) }),
   // o rosto em comum dos vídeos com este nome não é a pessoa: não perguntar de novo
   async nameNoFace(b) {
