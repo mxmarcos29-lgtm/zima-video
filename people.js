@@ -271,16 +271,20 @@ function scoreFor(mean, p) {
   if (!p.embs.length) return -1;
   // atalho: a pontuação nunca passa de "centro + 0,12"; se nem assim chega perto dos limites usados,
   // não precisa comparar com todos os rostos de referência (deixa tudo ~10x mais rápido)
-  if (p.center && p.embs.length > 1) { const c0 = dot(mean, p.center); if (c0 + 0.12 < 0.26) return c0 + 0.12 - 0.3; }
+  const center = p.center && p.embs.length > 1 ? dot(mean, p.center) : null;
+  if (center !== null && center + 0.12 < 0.26) return center + 0.12 - 0.3;
   let s1 = -1; let s2 = -1;
   for (const e of p.embs) { const x = dot(mean, e); if (x > s1) { s2 = s1; s1 = x; } else if (x > s2) s2 = x; }
   let sc;
   if (p.embs.length === 1) sc = s1;
   else {
-    const c = p.center ? dot(mean, p.center) : s1;
+    const c = center ?? s1;
     sc = Math.min(s1, (s1 + Math.max(s2, -1)) / 2 + 0.06, c + 0.12);
   }
-  if (p.negs.length && refSim(mean, p.negs) >= sc - 0.02) sc -= 0.3; // parece mais com quem NÃO é ela
+  // Uma referência negativa já basta para aplicar a penalidade.
+  for (const neg of p.negs) {
+    if (dot(mean, neg) >= sc - 0.02) return sc - 0.3;
+  }
   return sc;
 }
 // cada pessoa tem uma coluna fixa; cada linha guarda a semelhança (32 bits) e a versão dos rostos de

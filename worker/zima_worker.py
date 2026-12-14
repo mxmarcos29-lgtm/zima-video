@@ -282,22 +282,21 @@ def cluster_tracks(faces, tracks, thr=GROUP_SIM):
     S = tpl @ tpl.T
     # rostos muito ruins (borrados/de perfil) ficam com a semelhança "puxada" para baixo: entram só se forem bem parecidos
     S = S - 0.08 * ((tq[:, None] < 0.35) | (tq[None, :] < 0.35))
-    cannot = np.zeros((n, n), dtype=bool)
-    for a in range(n):
-        for b in range(a + 1, n):
-            if frames[a] & frames[b]:
-                cannot[a, b] = cannot[b, a] = True
-    # ligação média vetorizada: sums[a, b] = soma das semelhanças entre os grupos a e b
+    # Indexa por quadro para bloquear somente trilhas que aparecem juntas.
     NEG = -1e9
-    sums = S.astype(np.float64)
-    sums[cannot] = NEG
+    sums = S.astype(np.float64, copy=False)
+    by_frame = {}
+    for a, timestamps in enumerate(frames):
+        for frame in timestamps:
+            others = by_frame.setdefault(frame, [])
+            for b in others:
+                sums[a, b] = sums[b, a] = NEG
+            others.append(a)
     np.fill_diagonal(sums, NEG)
     size = np.ones(n)
-    alive = np.ones(n, dtype=bool)
+    avg = sums.copy()
     members_of = {a: [a] for a in range(n)}
-    while alive.sum() > 1:
-        avg = np.where(sums > NEG / 2, sums / np.outer(size, size), NEG)
-        avg[~alive, :] = NEG; avg[:, ~alive] = NEG
+    while len(members_of) > 1:
         k = int(np.argmax(avg)); a, b = divmod(k, n)
         if avg[a, b] <= thr:
             break
@@ -305,8 +304,12 @@ def cluster_tracks(faces, tracks, thr=GROUP_SIM):
         blocked = (sums[a] < NEG / 2) | (sums[b] < NEG / 2)  # alguém de a ou b aparece junto com alguém do outro grupo
         sums[a] = np.where(blocked, NEG, sums[a] + sums[b]); sums[:, a] = sums[a]
         sums[a, a] = NEG
-        size[a] += size[b]; alive[b] = False
+        size[a] += size[b]
         sums[b, :] = NEG; sums[:, b] = NEG
+        # Só as médias de a e b mudam. Mantém a ordem do argmax nos empates.
+        avg[b, :] = NEG; avg[:, b] = NEG
+        avg[a] = np.where(sums[a] > NEG / 2, sums[a] / (size[a] * size), NEG)
+        avg[:, a] = avg[a]
         members_of[a] += members_of.pop(b)
     clusters = members_of
     groups = []

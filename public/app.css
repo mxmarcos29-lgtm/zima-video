@@ -1,17 +1,17 @@
 :root {
-  --bg: #0c0d10;
-  --side-bg: #111318;
-  --surface: #171920;
-  --surface-2: #21242e;
-  --topbar-bg: rgba(12, 13, 16, .88);
-  --border: rgba(255, 255, 255, .08);
+  --bg: #0c1017;
+  --side-bg: #111721;
+  --surface: #171e29;
+  --surface-2: #222d3d;
+  --topbar-bg: #101620;
+  --border: #ffffff17;
   --border-strong: rgba(255, 255, 255, .16);
   --text: #f3f4f6;
-  --muted: #9ca3af;
-  --accent: #f59e0b;
-  --accent-2: #fbbf24;
+  --muted: #b1bfd0;
+  --accent: #ffb743;
+  --accent-2: #ffc569;
   --accent-fg: #111318;
-  --accent-soft: rgba(245, 158, 11, .16);
+  --accent-soft: #ffb7431c;
   --danger: #f43f5e;
   --success: #10b981;
   --radius: 12px;
@@ -1388,3 +1388,29 @@ body.discreet .thumb::after {
 .pp-ac-i:hover, .pp-ac-i.on { background: var(--surface-2); }
 .pp-ac-av { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 50%; }
 .pp-pick-row .lbl { color: var(--accent-2); font-weight: 600; }
+
+/* Biblioteca, menus e controles de toque */
+#list .item:not(.selected) {background:var(--surface); box-shadow:inset 0 0 0 1px var(--border);}
+#list .item {padding:12px}
+#list:not(.grid) .item {margin-bottom:7px}
+#list .item:not(.selected):hover, .row:hover {background:var(--surface-2)}
+#list .item-name {font-weight:600}
+.item-meta,.sheet-note,.cz-o small,.pp-note {font-size:13px;line-height:1.45}
+.mob-tab.active {background:var(--accent-soft);border-radius:14px}
+.mob-nav {padding:5px calc(8px + var(--safe-r)) calc(5px + var(--safe-b)) calc(8px + var(--safe-l));gap:4px}
+.sheet {border:1px solid var(--border)}
+.sheet h3,.cz-t {color:var(--accent-2);font-weight:650}
+.sheet .row {min-height:52px;gap:12px}
+.sheet .row .val {white-space:normal;text-align:right;overflow-wrap:anywhere}
+.sheet .row .lbl {white-space:normal;overflow-wrap:anywhere}
+.pp-card,.cz-o {border:1px solid var(--border)}
+.cz-o {padding:12px}
+.cz-o.on {background:var(--accent-soft);border-color:var(--accent)}
+.cz-o.on b {color:var(--accent-2)}
+.qb-chip,.qb-sort {min-height:36px}
+button:focus-visible,select:focus-visible,input:focus-visible {outline:2px solid var(--accent-2);outline-offset:2px}
+@media (max-width: 540px) {
+  .qb-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .qb-chip {padding:6px 3px;white-space:normal}
+  .qb-sort {width:100%;justify-content:space-between}
+}

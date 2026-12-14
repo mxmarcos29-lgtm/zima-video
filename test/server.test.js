@@ -214,3 +214,18 @@ test('Pessoas: grupo grande nomeado não volta para "Rostos sem nome" e pastas e
   const ex2 = JSON.parse((await adm('/api/people/exclude', { body: { path: 'Grupo', on: false, kind: 'faces' } })).body);
   assert.deepEqual(ex2.excluded, []);
 });
+
+test('arquivos estáticos preservam conteúdo em pedidos gzip simultâneos e HEAD', async () => {
+  const headers = { 'accept-encoding': 'gzip' };
+  const results = await Promise.all(Array.from({ length: 8 }, () => req('/app.js', { headers })));
+  const source = fs.readFileSync(path.join(__dirname, '../public/app.js'));
+  for (const r of results) {
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-encoding'], 'gzip');
+    assert.deepEqual(require('node:zlib').gunzipSync(r.body), source);
+  }
+  const head = await req('/app.js', { method: 'HEAD', headers });
+  assert.equal(head.status, 200);
+  assert.equal(Number(head.headers['content-length']), results[0].body.length);
+  assert.equal(head.body.length, 0);
+});

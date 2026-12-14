@@ -2322,7 +2322,20 @@ async function workerResult(body) {
 }
 
 // ---------------------------------------------------------------- static
+const gzipAsync = require('node:util').promisify(zlib.gzip);
 const staticGz = new Map();
+function compressedAsset(abs, st) {
+  const cached = staticGz.get(abs);
+  if (cached && cached.mtime === st.mtimeMs && cached.size === st.size) return cached.pending;
+  // Compartilha o trabalho entre pedidos simultâneos e retém só a versão atual.
+  const pending = fsp.readFile(abs).then(data => gzipAsync(data, { level: 9 })).catch(err => {
+    if (staticGz.get(abs)?.pending === pending) staticGz.delete(abs);
+    throw err;
+  });
+  staticGz.set(abs, { mtime: st.mtimeMs, size: st.size, pending });
+  return pending;
+}
+
 async function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === '/' || !path.extname(rel)) rel = '/index.html';
@@ -2338,9 +2351,7 @@ async function serveStatic(req, res, pathname) {
   };
   // texto (js, css, html, svg): envia comprimido (gzip) e guarda a versão comprimida em memória
   if (/^(js|css|html|svg|json|webmanifest)$/.test(extOf(abs)) && acceptsGzip(req)) {
-    const k = `${abs}|${st.mtimeMs}`;
-    let gz = staticGz.get(k);
-    if (!gz) { gz = zlib.gzipSync(await fsp.readFile(abs), { level: 9 }); staticGz.set(k, gz); }
+    const gz = await compressedAsset(abs, st);
     headers['Content-Encoding'] = 'gzip'; headers['Content-Length'] = gz.length;
     res.writeHead(200, headers);
     return res.end(req.method === 'HEAD' ? undefined : gz);

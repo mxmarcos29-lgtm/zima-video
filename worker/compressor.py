@@ -20,6 +20,7 @@ os ajustes dos guias da comunidade de codificação. Sempre 10 bits em AV1/H.265
 Respeita o nível de uso do PC: comprime nos níveis Médio e Máximo; no Leve/Pausado congela.
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -355,8 +356,9 @@ class Compressor:
             cmd = [self.ff, '-hide_banner', '-loglevel', 'error', '-y', '-ss', f'{t:.2f}', *self._input_args(url),
                    '-t', f'{length:.2f}', '-map', '0:v:0', '-c', 'copy', '-an', '-sn', '-dn', f]
             rc, _ = self._run_ff(cmd, timeout=300)
-            if rc == 0 and os.path.exists(f) and os.path.getsize(f) > 1000:
-                out.append(f)
+            if rc != 0 or not os.path.exists(f) or os.path.getsize(f) <= 1000:
+                raise RuntimeError(f'não foi possível extrair a amostra {i + 1} de {len(points)} para medir VMAF')
+            out.append(f)
         return out
 
     def _measure(self, samples, enc, variant, codec, q, v, tmpdir):
@@ -366,9 +368,10 @@ class Compressor:
         if v.get('scale'):
             vf = ['-vf', f'scale={v["scale"]}:-2' if v.get('portrait') else f'scale=-2:{v["scale"]}']
         threads = max(1, (os.cpu_count() or 4) - 1)
-        for i, sm in enumerate(samples):
+        for sm in samples:
             self._wait_allowed()
-            enc_f = os.path.join(tmpdir, f'teste{i}.mkv')
+            # Somente o trecho atual é necessário no disco.
+            enc_f = os.path.join(tmpdir, 'teste.mkv')
             rc, err = self._run_ff([self.ff, '-hide_banner', '-loglevel', 'error', '-y', '-i', sm, *vf,
                                     *venc_args(enc, codec, q, v.get('gop'), variant, fast=True, src10=v.get('tenbit')), '-an', enc_f], timeout=1800)
             if rc != 0 or not os.path.exists(enc_f):
@@ -378,17 +381,22 @@ class Compressor:
                    f'[1:v]format=yuv420p,setpts=PTS-STARTPTS[r];[d][r]libvmaf=n_subsample=4:n_threads={threads}:log_fmt=json:log_path=vmaf.json')
             log = os.path.join(tmpdir, 'vmaf.json')
             try: os.remove(log)
-            except Exception: pass
+            except FileNotFoundError: pass
             rc, err = self._run_ff([self.ff, '-hide_banner', '-loglevel', 'error', '-i', os.path.basename(enc_f), '-i', os.path.basename(sm),
                                     '-lavfi', lav, '-f', 'null', '-'], cwd=tmpdir, timeout=1800)
             try:
+                if rc != 0:
+                    raise ValueError('ffmpeg não concluiu a medição')
                 with open(log, encoding='utf-8') as f:
                     j = json.load(f)
                 scores.append(float(j['pooled_metrics']['vmaf']['mean']))
-                fr = sorted(float(x['metrics']['vmaf']) for x in j.get('frames', []) if 'vmaf' in x.get('metrics', {}))
-                lows.append(fr[len(fr) // 20] if fr else scores[-1])
-            except Exception:
-                raise RuntimeError(f'medição de qualidade falhou: {(err.strip().splitlines() or ["?"])[-1][:150]}')
+                fr = sorted(float(x['metrics']['vmaf']) for x in j['frames'])
+                if not fr or not math.isfinite(scores[-1]) or not all(map(math.isfinite, fr)):
+                    raise ValueError('relatório VMAF inválido')
+                lows.append(fr[len(fr) // 20])
+            except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                detail = (err.strip().splitlines() or [str(exc)])[-1][:150]
+                raise RuntimeError(f'medição de qualidade falhou: {detail}') from exc
             new += os.path.getsize(enc_f); old += os.path.getsize(sm)
         # a nota que vale é a do trecho mais difícil puxada pela média (um trecho ruim não pode passar despercebido)
         score = 0.6 * (sum(scores) / len(scores)) + 0.4 * min(scores)
@@ -436,7 +444,7 @@ class Compressor:
         best = min(seen)  # nem no melhor ajuste testado chegou no alvo: usa o de mais qualidade
         return best, seen[best][0], seen[best][2], False
 
-    def _process(self, job, tmpdir, force_cpu=False):
+    def _process(self, job, tmpdir, force_cpu=False, samples=None):
         spec = job['spec']; v = spec['v']; codec = v['codec']
         enc, variant = self.pick(codec, force_cpu)
         if not enc:
@@ -451,7 +459,9 @@ class Compressor:
         measure = bool(v.get('measure'))
         if measure and self._vmaf_ok():
             self.say(f'Medindo a qualidade de {job["name"]} ({codec.upper()} pela {enc_label(enc)}, alvo VMAF {v.get("vmaf", 95)})…')
-            samples = self._samples(url, dur, tmpdir)
+            # Na troca de GPU para CPU, reutiliza os trechos originais e mede novamente.
+            if samples is None:
+                samples = self._samples(url, dur, tmpdir)
             if samples:
                 try:
                     q, vmaf, ratio, reached = self._search(job, samples, enc, variant, codec, v, tmpdir)
@@ -459,7 +469,7 @@ class Compressor:
                     if not enc.startswith('lib') and not force_cpu and 'cancelado' not in str(e):
                         self.say(f'A {enc_label(enc)} falhou no teste ({e}); tentando pelo processador.')
                         self._gpu_failed(enc, codec)
-                        return self._process(job, tmpdir, force_cpu=True)
+                        return self._process(job, tmpdir, force_cpu=True, samples=samples)
                     raise
                 for f in os.listdir(tmpdir):
                     if f.startswith(('amostra', 'teste')):

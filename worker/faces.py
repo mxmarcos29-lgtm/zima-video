@@ -143,8 +143,12 @@ class FaceEngine:
         boxes, scores, kpss = [], [], []
         for idx, stride in enumerate((8, 16, 32)):
             sc = outs[idx].reshape(-1)
-            bb = outs[idx + fmc].reshape(-1, 4) * stride
-            kp = outs[idx + fmc * 2].reshape(-1, 10) * stride
+            # Só decodifica as âncoras aprovadas pelo mesmo limiar do detector.
+            pos = np.flatnonzero(sc >= thresh)
+            if not len(pos):
+                continue
+            b = outs[idx + fmc].reshape(-1, 4)[pos] * stride
+            kp = outs[idx + fmc * 2].reshape(-1, 5, 2)[pos] * stride
             fh, fw = S // stride, S // stride
             key = (fh, fw, stride)
             if key not in self._centers:
@@ -152,14 +156,9 @@ class FaceEngine:
                 c = (c * stride).reshape(-1, 2)
                 c = np.stack([c] * 2, axis=1).reshape(-1, 2)  # 2 âncoras por posição
                 self._centers[key] = c
-            centers = self._centers[key]
-            pos = np.where(sc >= thresh)[0]
-            if not len(pos):
-                continue
-            c = centers[pos]
-            b = bb[pos]
+            c = self._centers[key][pos]
             boxes.append(np.stack([c[:, 0] - b[:, 0], c[:, 1] - b[:, 1], c[:, 0] + b[:, 2], c[:, 1] + b[:, 3]], axis=-1))
-            k = kp[pos].reshape(-1, 5, 2) + c[:, None, :]
+            k = kp + c[:, None, :]
             kpss.append(k)
             scores.append(sc[pos])
         if not boxes:

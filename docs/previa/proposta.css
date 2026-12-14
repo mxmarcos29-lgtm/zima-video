@@ -1,0 +1,29 @@
+/* Estudo visual isolado para o tema escuro. */
+:root {
+  --bg:#0c1017; --surface:#171e29; --side-bg:#111721; --surface-2:#222d3d;
+  --muted:#b1bfd0; --accent:#ffb743; --accent-2:#ffc569; --accent-soft:#ffb7431c;
+  --topbar-bg:#101620; --border:#ffffff17;
+}
+#list .item {background:var(--surface); box-shadow:inset 0 0 0 1px var(--border); padding:12px}
+#list:not(.grid) .item {margin-bottom:7px}
+#list .item:hover, .row:hover {background:var(--surface-2)}
+#list .item-name {font-weight:600}
+.item-meta,.sheet-note,.cz-o small,.pp-note {font-size:13px;line-height:1.45}
+.mob-tab.active {background:var(--accent-soft);border-radius:14px}
+.mob-nav {padding:5px 8px calc(5px + var(--safe-b));gap:4px}
+.sheet {border:1px solid var(--border)}
+.sheet h3,.cz-t {color:var(--accent-2);font-weight:650}
+.sheet .row {min-height:52px;gap:12px}
+.sheet .row .val {white-space:normal;text-align:right;overflow-wrap:anywhere}
+.sheet .row .lbl {white-space:normal;overflow-wrap:anywhere}
+.pp-card,.cz-o {border:1px solid var(--border)}
+.cz-o {padding:12px}
+.cz-o.on {background:var(--accent-soft);border-color:var(--accent)}
+.cz-o.on b {color:var(--accent-2)}
+.qb-chip,.qb-sort {min-height:36px}
+button:focus-visible,select:focus-visible,input:focus-visible {outline:2px solid var(--accent-2);outline-offset:2px}
+@media (max-width: 540px) {
+  .qb-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .qb-chip {padding:6px 3px;white-space:normal}
+  .qb-sort {width:100%;justify-content:space-between}
+}
