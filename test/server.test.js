@@ -229,3 +229,37 @@ test('arquivos estáticos preservam conteúdo em pedidos gzip simultâneos e HEA
   assert.equal(Number(head.headers['content-length']), results[0].body.length);
   assert.equal(head.body.length, 0);
 });
+
+test('Pessoas: confirmar uma vez resolve a pergunta e persiste a resposta', async () => {
+  const login = await req('/api/admin/login', { body: { password: 'adm' } });
+  const cookie = login.headers['set-cookie'][0].split(';')[0];
+  const adm = async (p, body) => {
+    const r = await req('/api/people/' + p, { headers: { cookie }, body });
+    assert.equal(r.status, 200, r.body.toString());
+    return JSON.parse(r.body);
+  };
+  const { token } = await adm('worker-token', { name: 'revisao' });
+  const rel = 'revisao.mp4';
+  const tag = 'Teste Revisão';
+  fs.writeFileSync(path.join(media, rel), Buffer.alloc(1000, 7));
+  const vector = new Float32Array(512);
+  vector[81] = 1;
+  const emb = Buffer.from(vector.buffer).toString('base64');
+  const result = await req('/api/worker/result', { auth: false, headers: { authorization: 'Bearer ' + token },
+    body: { path: rel, key: 'rev', frames: 10, v: 2, faces: [{ emb, t: 1, score: 0.9, n: 1, group: 0, q: 0.8 }],
+      groups: [{ g: 0, tpl: emb, q: 0.8, n: 1 }] } });
+  assert.equal(result.status, 200);
+  await adm('name', { name: tag, faces: [], apply: false });
+  await adm('apply', { pairs: [{ path: rel, tag }] });
+  const match = x => x.path === rel && x.tag === tag;
+  const question = (await adm('overview')).qd.questions.find(match);
+  assert.ok(question);
+  await adm('answer', { path: rel, tag, faces: question.options[0].all });
+  for (let i = 0; i < 3; i++) {
+    const view = await adm('overview');
+    assert.ok(!view.qd.questions.some(match));
+    assert.ok(!view.sg.some(match));
+  }
+  const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'people.json'), 'utf8'));
+  assert.equal(saved.answered[rel + '|' + tag], 'faces');
+});
