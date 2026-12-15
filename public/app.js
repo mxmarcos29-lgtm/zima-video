@@ -201,6 +201,9 @@ const UA = navigator.userAgent;
 const IS_APPLE = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
   (/Safari/.test(UA) && !/Chrome|Chromium|Android|Edg/.test(UA));
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
+// Chrome/Edge (PC e Android): o REMUX pode começar exatamente no ponto pedido (os quadros desde o quadro-chave
+// anterior chegam com tempo negativo e não são mostrados). Nos outros, começa no quadro-chave.
+const REMUX_EXACT = /Chrome\/|Chromium\/|Edg\//.test(UA) && !/Firefox\//.test(UA) && !IS_APPLE;
 // navegador embutido em apps Android (WebView), como o do app ZimaOS: "; wv)" ou "Version/4.0 Chrome/…"
 // Chrome/Edge no Windows: ao tocar, o vídeo vai para um "plano de hardware" (MPO/DirectComposition) onde
 // o driver/Windows aplicam HDR automático e outros ajustes — em alguns monitores a cor muda ao começar.
@@ -1184,12 +1187,13 @@ const Morph = {
 };
 
 const P = {
-  item: null, info: null, mode: null, offset: 0, audio: 0, quality: 0, hls: null,
+  item: null, info: null, mode: null, offset: 0, pendingAbs: null, audio: 0, quality: 0, hls: null,
   cues: null, subSel: null, siblings: [], state: 'hidden', fs: false, triedModes: [],
   lastSave: 0, loadSeq: 0, wantPlay: true, upnextTimer: null,
 
   // tempo absoluto (no modo remux o <video> começa do zero a cada seek no servidor)
-  time() { return (this.mode === 'remux' ? this.offset : 0) + (video.currentTime || 0); },
+  // durante um pulo ainda não concluído (REMUX), o tempo é o pedido — assim vários "avançar" seguidos se somam
+  time() { if (this.mode === 'remux' && this.pendingAbs != null) return this.pendingAbs; return (this.mode === 'remux' ? this.offset : 0) + (video.currentTime || 0); },
   duration() { return (this.info && this.info.duration) || (isFinite(video.duration) ? video.duration : 0); },
 
   async open(item, { siblings = null, from = null } = {}) {
@@ -1274,6 +1278,7 @@ const P = {
     const seq = ++this.loadSeq;
     const item = this.item;
     const wasPlaying = this.wantPlay;
+    this.pendingAbs = null;
     this.destroySource();
     spinner(true);
     const mode = this.mode;
@@ -1286,14 +1291,22 @@ const P = {
       if (t > 0) video.addEventListener('loadedmetadata', () => {
   if (P.info && P.info.video && video.videoWidth) P.setPortrait(video.videoHeight > video.videoWidth); video.currentTime = t; }, { once: true });
     } else if (mode === 'remux') {
-      // o servidor diz onde buscar (s) e onde o vídeo realmente começa (l = deslocamento da linha do tempo)
-      let plan = { s: t, l: t };
-      if (this.info.video) {
+      if (REMUX_EXACT || !this.info.video) {
+        this.offset = t;
+        video.src = `/api/stream?${qs({ path: item.path, t: t.toFixed(3), audio: this.audio, mode: 'remux', exact: 1 })}`;
+      } else {
+        // o servidor diz onde buscar (s) e onde o vídeo realmente começa (l = deslocamento da linha do tempo).
+        // Enquanto o plano não chega, o tempo do player é o ponto pedido (pendingAbs): "avançar" seguidos se
+        // somam a partir dele, e não do zero
+        this.pendingAbs = t;
+        let plan = { s: t, l: t };
         try { plan = await api('remux-plan', { path: item.path, t: t.toFixed(3) }); } catch { /* usa t */ }
         if (seq !== this.loadSeq) return;
+        const want = this.pendingAbs; this.pendingAbs = null;
+        if (Math.abs(want - t) > 2) return this.load(want); // pediram outro ponto enquanto o plano vinha
+        this.offset = plan.l;
+        video.src = `/api/stream?${qs({ path: item.path, t: plan.s.toFixed(3), audio: this.audio, mode: 'remux' })}`;
       }
-      this.offset = plan.l;
-      video.src = `/api/stream?${qs({ path: item.path, t: plan.s.toFixed(3), audio: this.audio, mode: 'remux' })}`;
     } else {
       this.offset = 0;
       const src = `/api/hls/index.m3u8?${qs({ path: item.path, h: this.quality, audio: this.audio })}`;
@@ -1339,7 +1352,8 @@ const P = {
     t = clamp(t, 0, d ? d - 0.25 : Infinity);
     if (this.mode === 'remux') {
       const rel = t - this.offset;
-      if (rel >= 0 && inBuffered(rel)) { video.currentTime = rel; }
+      if (this.pendingAbs != null) this.pendingAbs = t; // o plano do último pulo ainda não chegou: só muda o destino
+      else if (rel >= 0 && inBuffered(rel)) { video.currentTime = rel; }
       else { this.wantPlay = !video.paused || this.wantPlay; this.load(t); }
     } else video.currentTime = t;
     this.cancelUpnext();

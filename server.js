@@ -471,7 +471,11 @@ async function serveProgressive(req, res, abs, q) {
   const audioIdx = parseInt(q.get('audio') || '0', 10) || 0;
   const h = parseInt(q.get('h') || '0', 10) || 0;
   const audioOnly = !info.video;
-  const L = mode === 'remux' && !audioOnly ? await landing(abs, t) : t;
+  // exact=1 (navegadores baseados no Chrome): a linha do tempo começa no ponto pedido; os quadros desde o
+  // quadro-chave anterior vão junto com tempo negativo e o navegador os decodifica sem mostrar. Sem isso,
+  // o vídeo começa no quadro-chave — às vezes vários segundos antes do ponto pedido (o "avançar" parecia voltar).
+  const exact = mode === 'remux' && !audioOnly && q.get('exact') === '1';
+  const L = mode === 'remux' && !audioOnly && !exact ? await landing(abs, t) : t;
 
   const build = (hw) => {
     const a = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
@@ -491,9 +495,9 @@ async function serveProgressive(req, res, abs, q) {
       if (mode === 'remux') a.push('-c:v', 'copy');
       else a.push(...videoEncodeArgs(info, h, hw, 2));
     }
-    if (remuxVideo && info.audio.length) a.push('-af', `aresample=48000:async=1:first_pts=${Math.round((L - t) * 48000)}`);
+    if (remuxVideo && info.audio.length) a.push('-af', exact ? 'aresample=48000:async=1' : `aresample=48000:async=1:first_pts=${Math.round((L - t) * 48000)}`);
     a.push(...AUDIO_ARGS, '-sn', '-dn', '-map_metadata', '-1', '-max_muxing_queue_size', '4096');
-    if (remuxVideo) a.push('-output_ts_offset', (t - L).toFixed(4));
+    if (remuxVideo && !exact) a.push('-output_ts_offset', (t - L).toFixed(4));
     a.push('-movflags', `frag_keyframe+empty_moov+${remuxVideo ? 'delay_moov+' : ''}default_base_moof`,
       '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
     return a;
@@ -555,8 +559,11 @@ async function landing(abs, s) {
  */
 async function remuxPlan(abs, t) {
   if (t <= 0.2) return { s: 0, l: await landing(abs, 0) };
-  const k0 = await landing(abs, t);
-  const s = Math.max(0, (k0 <= t + 0.05 ? k0 : t) + 0.16);
+  let k0 = await landing(abs, t);
+  // ponto pedido logo antes de um quadro-chave (ex.: 30 s com o quadro-chave em 30,02 s): começa nele, em vez de
+  // voltar um GOP inteiro (que podem ser vários segundos a carregar antes de chegar no ponto)
+  if (k0 < t - 0.5) { const k1 = await landing(abs, t + 0.5); if (k1 > t - 0.05 && k1 <= t + 0.5) k0 = k1; }
+  const s = Math.max(0, (k0 <= t + 0.55 ? k0 : t) + 0.16);
   return { s, l: await landing(abs, s) };
 }
 

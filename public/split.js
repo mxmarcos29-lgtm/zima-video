@@ -34,11 +34,17 @@ class SourceCtl {
       v.src = fileUrl(item.path); this.offset = 0;
       if (t > 0) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true });
     } else if (this.mode === 'remux') {
-      let plan = { s: t, l: t };
-      if (this.info.video) { try { plan = await api('remux-plan', { path: item.path, t: t.toFixed(3) }); } catch { /* usa t */ } }
-      if (seq !== this.seq) return;
-      this.offset = plan.l;
-      v.src = `/api/stream?${qs({ path: item.path, t: plan.s.toFixed(3), audio: 0, mode: 'remux' })}`;
+      if (REMUX_EXACT || !this.info.video) {
+        // começa exatamente no ponto pedido (ver REMUX_EXACT em app.js)
+        this.offset = t;
+        v.src = `/api/stream?${qs({ path: item.path, t: t.toFixed(3), audio: 0, mode: 'remux', exact: 1 })}`;
+      } else {
+        let plan = { s: t, l: t };
+        try { plan = await api('remux-plan', { path: item.path, t: t.toFixed(3) }); } catch { /* usa t */ }
+        if (seq !== this.seq) return;
+        this.offset = plan.l;
+        v.src = `/api/stream?${qs({ path: item.path, t: plan.s.toFixed(3), audio: 0, mode: 'remux' })}`;
+      }
     } else {
       this.offset = 0;
       const src = `/api/hls/index.m3u8?${qs({ path: item.path, h: 0, audio: 0 })}`;
