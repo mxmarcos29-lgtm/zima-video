@@ -179,7 +179,7 @@ main { padding-bottom: calc(148px + var(--safe-b)); }
 #d-fav.on { color: #ffc940; border-color: rgba(255, 201, 64, .35); background: rgba(255, 201, 64, .12); }
 .continue { padding: 4px 0 10px; }
 .continue h2 { font-size: 16px; padding: 6px 16px 8px; }
-.hscroll { display: flex; gap: 12px; overflow-x: auto; padding: 0 14px 6px; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.hscroll { display: flex; gap: 12px; overflow-x: auto; padding: 0 14px 6px; scroll-snap-type: x mandatory; scroll-padding-inline: 14px; scrollbar-width: none; }
 .hscroll::-webkit-scrollbar { display: none; }
 .card { flex: none; width: 208px; scroll-snap-align: start; cursor: pointer; transition: transform .18s; }
 .card:hover { transform: translateY(-2px); }
@@ -534,7 +534,7 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
   .item:hover .thumb img.ok { transform: scale(1.04); }
   .card { width: 260px; }
   .continue h2, .favorites h2 { padding-left: 24px; font-size: 18px; }
-  .hscroll { padding: 0 24px 8px; }
+  .hscroll { padding: 0 24px 8px; scroll-padding-inline: 24px; }
   .search { left: var(--side); padding: 0 12px 120px; }
   .search-bar { padding: 10px 12px; }
   .search-bar input { max-width: 640px; }
@@ -1421,3 +1421,33 @@ button:focus-visible,select:focus-visible,input:focus-visible {outline:2px solid
 .login-form .pin-input::placeholder { font-size: 15px; letter-spacing: normal; }
 .pin-form .btn { margin: 4px auto 0; min-width: 160px; }
 .pin-form .login-err { text-align: center; }
+
+/* favoritos por pessoa (tela inicial) */
+.fav-group { margin-bottom: 6px; }
+.fav-gh { display: flex; align-items: center; gap: 8px; padding: 6px 16px; }
+.fav-gh b { font-size: 14.5px; }
+.fav-gh small { color: var(--muted); font-size: 12.5px; }
+.fav-gh .fav-av { width: 28px; height: 28px; border-radius: 50%; flex: 0 0 28px; object-fit: cover; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-style: normal; color: #fff; }
+.fav-all { margin-left: auto; font-size: 12.5px; color: var(--accent-2); padding: 4px 6px; border-radius: 8px; white-space: nowrap; }
+.fav-all:hover { background: var(--surface-2); }
+.fav-row .card { width: 180px; }
+.fav-card .thumb { position: relative; }
+.fav-x { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border-radius: 50%; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .15s; }
+.fav-x .fav-star { width: 16px; height: 16px; }
+.fav-card:hover .fav-x, .fav-card:focus-visible .fav-x { opacity: 1; }
+@media (pointer: coarse) { .fav-x { display: none; } }
+.fav-also { font-size: 12px; color: var(--muted); }
+.fav-more { margin: 2px 16px 10px; }
+.fav-sub { font-size: 14px; font-weight: 600; color: var(--muted); padding: 10px 16px 4px; }
+.fav-sub.hidden { display: none; }
+@media (min-width: 900px) { .fav-gh, .fav-sub { padding-left: 24px; padding-right: 24px; } .fav-more { margin-left: 24px; } .fav-row .card { width: 208px; } }
+/* estrela de favoritar nos itens da lista: aparece ao passar o mouse (fixa quando já é favorito) */
+.item-fav { color: var(--muted); font-size: 18px; line-height: 1; opacity: 0; transition: opacity .15s, color .15s; }
+.item:hover .item-fav, .item:focus-within .item-fav, .item-fav.on { opacity: 1; }
+.item-fav.on { color: #ffc531; }
+.item-fav:hover { color: #ffc531; }
+@media (pointer: coarse) { .item-fav:not(.on) { display: none; } .item-fav.on { pointer-events: none; } }
+body.selecting .item-fav { display: none; }
+.list.grid .item-fav { position: absolute; top: 12px; left: 12px; z-index: 3; width: 32px; height: 32px; border-radius: 50%; background: rgba(0, 0, 0, .72); color: #fff; }
+.list.grid .item-fav.on { color: #ffc531; }
+#favorites { scroll-margin-top: 120px; }

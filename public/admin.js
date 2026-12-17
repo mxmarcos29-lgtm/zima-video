@@ -59,6 +59,7 @@ function makeTagSystem(cfg) {
     for (const f of [...this.filter]) if (!this.colors[f]) this.filter.delete(f);
     Side.render();
     if (typeof TagIndex !== 'undefined') TagIndex.refresh();
+    if (cfg.kind === 'people' && typeof Fav !== 'undefined') Fav.refreshSoon();
   },
   chip(name, extra = '') {
     const f = this.face(this.byName[name]);
