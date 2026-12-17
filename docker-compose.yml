@@ -15,9 +15,9 @@ services:
       # Usuário/senha opcionais (recomendado se acessar pela internet)
       AUTH_USER: ""
       AUTH_PASS: ""
-      # Senha do modo administrador (opcional). Vazio = crie a senha pelo próprio app
-      # (menu ⋮ → Criar senha de administrador).
-      ADMIN_PASSWORD: ""
+      # PIN do modo administrador, de 4 a 8 números (opcional). Vazio = crie o PIN pelo próprio app
+      # (menu ⋮ → Criar PIN de administrador).
+      ADMIN_PIN: ""
     volumes:
       # Pastas que aparecem no app. Graváveis para o modo administrador funcionar
       # (nada é alterado sem a senha de administrador). Para somente leitura, acrescente :ro no fim.
@@ -37,10 +37,10 @@ services:
           description:
             en_us: "Optional login user"
             pt_br: "Usuário de login (opcional)"
-        - container: ADMIN_PASSWORD
+        - container: ADMIN_PIN
           description:
-            en_us: "Admin password (optional, can also be created in the app)"
-            pt_br: "Senha do administrador (opcional, também pode ser criada no app)"
+            en_us: "Admin PIN, 4 to 8 digits (optional, can also be created in the app)"
+            pt_br: "PIN do administrador, 4 a 8 números (opcional, também pode ser criado no app)"
         - container: AUTH_PASS
           description:
             en_us: "Optional login password"

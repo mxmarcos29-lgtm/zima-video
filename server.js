@@ -1171,11 +1171,15 @@ async function clearViews(rel) {
 }
 
 // ---------------------------------------------------------------- administração (gerenciar arquivos)
-// Senha do administrador: variável ADMIN_PASSWORD (tem prioridade) ou criada pelo próprio app,
-// guardada como hash scrypt em DATA_DIR/admin.json.
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+// PIN do administrador (4 a 8 dígitos): variável ADMIN_PIN (tem prioridade) ou criado pelo próprio app,
+// guardado como hash scrypt em DATA_DIR/admin.json ({ kind: 'pin' }). Instalações antigas tinham uma senha
+// (ADMIN_PASSWORD ou admin.json sem "kind"): ela continua entrando até você trocar por um PIN.
+const ADMIN_PIN = /^\d{4,8}$/.test(process.env.ADMIN_PIN || '') ? process.env.ADMIN_PIN : '';
+if (process.env.ADMIN_PIN && !ADMIN_PIN) console.warn('[admin] ADMIN_PIN ignorado: use de 4 a 8 dígitos');
+const ADMIN_PASSWORD = ADMIN_PIN || process.env.ADMIN_PASSWORD || '';
 const ADMIN_FILE = path.join(DATA_DIR, 'admin.json');
-let adminStored; // { salt, hash } | null
+const PIN_RE = /^\d{4,8}$/;
+let adminStored; // { salt, hash, kind?, len? } | null
 async function storedAdmin() {
   if (adminStored === undefined) {
     const j = await loadJSON(ADMIN_FILE, null);
@@ -1184,6 +1188,12 @@ async function storedAdmin() {
   return adminStored;
 }
 async function adminEnabled() { return !!(ADMIN_PASSWORD || (await storedAdmin())); }
+// o que a tela de entrada pede: PIN (com quantos dígitos, para entrar sozinho ao completar) ou a senha antiga
+async function adminCredential() {
+  if (ADMIN_PASSWORD) return PIN_RE.test(ADMIN_PASSWORD) ? { pin: true, len: ADMIN_PASSWORD.length } : { pin: false };
+  const st = await storedAdmin();
+  return st && st.kind === 'pin' ? { pin: true, len: st.len || null } : { pin: false };
+}
 const scrypt = (pw, salt) => new Promise((res, rej) => crypto.scrypt(String(pw), salt, 32, (e, k) => (e ? rej(e) : res(k))));
 async function checkPassword(pw) {
   if (ADMIN_PASSWORD) {
@@ -1194,13 +1204,14 @@ async function checkPassword(pw) {
   const k = await scrypt(pw || '', Buffer.from(st.salt, 'hex'));
   return crypto.timingSafeEqual(k, Buffer.from(st.hash, 'hex'));
 }
-async function setStoredPassword(pw) {
-  pw = String(pw || '');
-  if (pw.length < 4) throw new HttpError(400, 'A senha precisa ter pelo menos 4 caracteres');
+async function setStoredPin(pin) {
+  pin = String(pin || '').trim();
+  if (!PIN_RE.test(pin)) throw new HttpError(400, 'O PIN precisa ter de 4 a 8 números');
+  if (/^(\d)\1+$/.test(pin) || '0123456789'.includes(pin) || '9876543210'.includes(pin)) throw new HttpError(400, 'PIN fácil demais (números repetidos ou em sequência). Escolha outro');
   const salt = crypto.randomBytes(16);
-  adminStored = { salt: salt.toString('hex'), hash: (await scrypt(pw, salt)).toString('hex'), created: Date.now() };
+  adminStored = { kind: 'pin', len: pin.length, salt: salt.toString('hex'), hash: (await scrypt(pin, salt)).toString('hex'), created: Date.now() };
   await saveJSON(ADMIN_FILE, adminStored);
-  adminSecret = null; // trocar a senha encerra as outras sessões
+  adminSecret = null; // trocar o PIN encerra as outras sessões
 }
 let adminSecret = null;
 async function getAdminSecret() {
@@ -1226,21 +1237,25 @@ async function sessionCookie(res) {
   res.setHeader('Set-Cookie', `zv_admin=${exp}.${sig}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${30 * 86400}`);
 }
 async function adminSetup(req, res) {
-  // criar a senha pelo app: só enquanto nenhuma senha existir
+  // criar o PIN pelo app: só enquanto nenhum PIN/senha existir
   if (req.method !== 'POST' || req.headers['x-zv'] !== '1') throw new HttpError(403, 'Requisição inválida');
-  if (await adminEnabled()) throw new HttpError(409, 'Já existe uma senha de administrador');
-  const { password } = await readBody(req);
-  await setStoredPassword(password);
+  if (await adminEnabled()) throw new HttpError(409, 'Já existe um PIN de administrador');
+  const b = await readBody(req);
+  await setStoredPin(b.pin);
   await sessionCookie(res);
-  console.log('[admin] senha de administrador criada pelo app');
+  console.log('[admin] PIN de administrador criado pelo app');
   return { ok: true };
 }
-async function adminChangePassword(req) {
+async function adminChangePassword(req, res) {
+  // trocar o PIN (ou trocar a senha antiga por um PIN): pede o atual (PIN ou senha antiga)
   await requireAdmin(req);
-  if (ADMIN_PASSWORD) throw new HttpError(409, 'A senha está definida pela variável ADMIN_PASSWORD; altere-a nas configurações do app no ZimaOS');
-  const { current, password } = await readBody(req);
-  if (!(await checkPassword(current))) throw new HttpError(401, 'Senha atual incorreta');
-  await setStoredPassword(password);
+  if (ADMIN_PASSWORD) throw new HttpError(409, `O acesso está definido pela variável ${ADMIN_PIN ? 'ADMIN_PIN' : 'ADMIN_PASSWORD'}; altere-a nas configurações do app no ZimaOS`);
+  const b = await readBody(req);
+  await loginGate(req);
+  if (!(await checkPassword(b.current))) { await loginFailed(req); throw new HttpError(401, 'PIN ou senha atual incorreto'); }
+  loginOk(req);
+  await setStoredPin(b.pin);
+  await sessionCookie(res); // esta sessão continua (as outras saem)
   return { ok: true };
 }
 function cookies(req) {
@@ -1268,29 +1283,52 @@ function readBody(req, limit = 1024 * 1024) {
 async function requireAdmin(req) {
   if (req.method !== 'POST') throw new HttpError(405, 'Use POST');
   if (req.headers['x-zv'] !== '1') throw new HttpError(403, 'Requisição inválida');
-  if (!(await adminEnabled())) throw new HttpError(403, 'Crie a senha de administrador primeiro (menu ⋮)');
+  if (!(await adminEnabled())) throw new HttpError(403, 'Crie o PIN de administrador primeiro (menu ⋮)');
   if (!(await isAdmin(req))) throw new HttpError(401, 'Entre no modo administrador');
 }
 async function requireAdminGet(req) {
   if (!(await isAdmin(req))) throw new HttpError(401, 'Entre no modo administrador');
 }
-const loginFails = new Map(); // ip -> { n, until }
+// Tentativas erradas: um PIN tem poucas combinações, então o bloqueio cresce a cada erro.
+//  - por aparelho (IP): 5 erros → 5 min; cada erro seguinte dobra (10, 20, 40 min… até 24 h);
+//  - no total (vários aparelhos): 30 erros em 1 hora → entrada bloqueada para todos por 30 min.
+const loginFails = new Map(); // ip -> { n, until, last }
+let loginFailsAll = []; let loginLockAll = 0;
+const clientIp = (req) => req.socket.remoteAddress || '?';
+async function loginGate(req) {
+  const now = Date.now();
+  if (loginLockAll > now) throw new HttpError(429, `Muitas tentativas erradas. A entrada está bloqueada por ${Math.ceil((loginLockAll - now) / 60000)} min`);
+  const f = loginFails.get(clientIp(req));
+  if (f && f.until > now) throw new HttpError(429, `Muitas tentativas erradas. Tente de novo em ${Math.ceil((f.until - now) / 60000)} min`);
+}
+async function loginFailed(req) {
+  const now = Date.now(); const ip = clientIp(req);
+  const f = loginFails.get(ip);
+  // 24 h sem errar: zera a contagem deste aparelho
+  const n = (f && now - f.last < 86400000 ? f.n : 0) + 1;
+  const until = n >= 5 ? now + Math.min(86400000, 5 * 60000 * 2 ** (n - 5)) : 0;
+  loginFails.set(ip, { n, until, last: now });
+  if (loginFails.size > 1000) loginFails.delete(loginFails.keys().next().value);
+  loginFailsAll = loginFailsAll.filter((t) => now - t < 3600000); loginFailsAll.push(now);
+  if (loginFailsAll.length >= 30) { loginLockAll = now + 30 * 60000; loginFailsAll = []; console.warn('[admin] muitas tentativas erradas: entrada bloqueada por 30 min'); }
+  await new Promise((r) => setTimeout(r, 800));
+}
+const loginOk = (req) => loginFails.delete(clientIp(req));
 async function adminLogin(req, res) {
   if (req.method !== 'POST' || req.headers['x-zv'] !== '1') throw new HttpError(403, 'Requisição inválida');
-  if (!(await adminEnabled())) throw new HttpError(403, 'Crie a senha de administrador primeiro');
-  const ip = req.socket.remoteAddress || '?';
-  const f = loginFails.get(ip);
-  if (f && f.until > Date.now()) throw new HttpError(429, `Muitas tentativas. Tente de novo em ${Math.ceil((f.until - Date.now()) / 60000)} min`);
-  const { password } = await readBody(req);
-  if (!(await checkPassword(password))) {
-    const n = (f ? f.n : 0) + 1;
-    loginFails.set(ip, { n, until: n >= 5 ? Date.now() + 10 * 60000 : 0 });
-    await new Promise((r) => setTimeout(r, 800));
-    throw new HttpError(401, 'Senha incorreta');
+  if (!(await adminEnabled())) throw new HttpError(403, 'Crie o PIN de administrador primeiro');
+  await loginGate(req);
+  const b = await readBody(req);
+  const cred = await adminCredential();
+  if (!(await checkPassword(b.pin != null ? b.pin : b.password))) {
+    await loginFailed(req);
+    const f = loginFails.get(clientIp(req));
+    const left = f && f.n < 5 ? 5 - f.n : 0;
+    throw new HttpError(401, `${cred.pin ? 'PIN' : 'Senha'} incorreto${cred.pin ? '' : 'a'}${left && left <= 3 ? ` · mais ${left} tentativa(s) antes de bloquear` : ''}`);
   }
-  loginFails.delete(ip);
+  loginOk(req);
   await sessionCookie(res);
-  return { ok: true };
+  return { ok: true, ...cred };
 }
 
 function validName(n) {
@@ -2472,10 +2510,10 @@ const server = http.createServer(async (req, res) => {
         res.setHeader('Set-Cookie', 'zv_admin=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
         return sendJSON(res, { ok: true });
       case '/api/admin/status': return sendJSON(res, {
-        enabled: await adminEnabled(), logged: await isAdmin(req), fromEnv: !!ADMIN_PASSWORD, readonly: readonlyMounts(),
+        enabled: await adminEnabled(), logged: await isAdmin(req), fromEnv: !!ADMIN_PASSWORD, readonly: readonlyMounts(), ...(await adminCredential()),
       });
       case '/api/admin/setup': return sendJSON(res, await adminSetup(req, res));
-      case '/api/admin/password': return sendJSON(res, await adminChangePassword(req));
+      case '/api/admin/pin': case '/api/admin/password': return sendJSON(res, await adminChangePassword(req, res));
       case '/api/fs': { await requireAdmin(req); return sendJSON(res, await fsAction(q.get('action'), await readBody(req))); }
       case '/api/tags': {
         // kind=labels: o sistema de Tags (assuntos); sem kind: Pessoas
@@ -2708,7 +2746,7 @@ server.listen(PORT, () => {
   getIndex().catch((e) => console.warn('[busca] falha ao indexar:', e.message));
   loadTags().catch(() => {}); loadLabels().catch(() => {});
   loadViews().catch(() => {});
-  adminEnabled().then((on) => console.log(on ? 'Modo administrador: ativado' : 'Modo administrador: sem senha (crie pelo menu ⋮ do app)'));
+  adminEnabled().then((on) => console.log(on ? 'Modo administrador: ativado' : 'Modo administrador: sem PIN (crie pelo menu ⋮ do app)'));
   const ro = readonlyMounts(); if (ro.length) console.log('Somente leitura:', ro.join(', '));
 });
 

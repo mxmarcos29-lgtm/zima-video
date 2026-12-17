@@ -392,74 +392,128 @@ const Admin = {
     try {
       const r = await api('admin/status');
       this.enabled = r.enabled; this.logged = r.logged; this.fromEnv = r.fromEnv; this.readonly = r.readonly || [];
+      this.pin = !!r.pin; this.pinLen = r.len || null;
       if (this.logged && typeof People !== 'undefined') People.loadExcluded();
       Side.render();
     } catch { /* ignore */ }
   },
 
-  // ---------- login
+  // ---------- login (PIN de 4 a 8 números; instalações antigas entram uma última vez com a senha e trocam por PIN)
+  // campo de PIN: só números, teclado numérico no celular, bolinhas grandes
+  pinField(placeholder, opts = {}) {
+    const i = el('input', 'pin-input');
+    i.type = 'password'; i.inputMode = 'numeric'; i.pattern = '[0-9]*'; i.maxLength = 8; i.required = true;
+    i.autocomplete = opts.autocomplete || 'off'; i.placeholder = placeholder; i.setAttribute('aria-label', placeholder);
+    i.addEventListener('input', () => {
+      const v = i.value.replace(/\D/g, '').slice(0, 8); if (v !== i.value) i.value = v;
+      if (opts.len && v.length === opts.len && opts.onFull) opts.onFull();
+    });
+    return i;
+  },
   login(then) {
     Sheet.open((b) => {
       Sheet.header(b, 'Modo administrador');
       if (!this.enabled) { this.setup(then); return; }
-      const f = el('form', 'login-form');
-      f.innerHTML = '<input type="password" autocomplete="current-password" placeholder="Senha de administrador" required><button class="btn primary">Entrar</button><div class="login-err"></div>';
+      const f = el('form', 'login-form pin-form');
+      let inp;
+      if (this.pin) {
+        // PIN: entra sozinho ao completar os dígitos
+        inp = this.pinField('PIN', { autocomplete: 'current-password', len: this.pinLen, onFull: () => f.requestSubmit() });
+      } else {
+        inp = el('input'); inp.type = 'password'; inp.autocomplete = 'current-password'; inp.placeholder = 'Senha atual'; inp.required = true;
+      }
+      f.append(inp, el('button', 'btn primary', 'Entrar'), el('div', 'login-err'));
+      let busy = false;
       f.onsubmit = async (ev) => {
         ev.preventDefault();
+        if (busy) return; busy = true;
         const err = $('.login-err', f); err.textContent = '';
+        const val = inp.value;
         try {
-          await apiPost('admin/login', null, { password: $('input', f).value });
-          this.logged = true; Sheet.close(); toast('Modo administrador ativado'); setTimeout(() => this.readonlyWarning(), 3200);
-          Side.render(); B.render(); if (then) whenHistoryIdle(then);
-        } catch (e) { err.textContent = e.message; }
+          await apiPost('admin/login', null, this.pin ? { pin: val } : { password: val });
+          this.logged = true;
+          Side.render(); B.render();
+          if (!this.pin && !this.fromEnv) {
+            // senha antiga: já pede o PIN novo (a senha que acabou de digitar vale como "atual")
+            toast('Modo administrador ativado'); this.changePin(val, then);
+            return;
+          }
+          Sheet.close(); toast('Modo administrador ativado'); setTimeout(() => this.readonlyWarning(), 3200);
+          if (then) whenHistoryIdle(then);
+        } catch (e) { err.textContent = e.message; inp.value = ''; inp.focus(); } finally { busy = false; }
       };
       b.appendChild(f);
-      b.appendChild(el('div', 'sheet-note', 'Permite criar pastas, renomear, mover, excluir (vai para a lixeira) e editar tags. A sessão dura 30 dias neste aparelho.'));
-      setTimeout(() => $('input', f).focus(), 60);
+      b.appendChild(el('div', 'sheet-note', this.pin
+        ? 'Permite criar pastas, renomear, mover, excluir (vai para a lixeira) e editar tags. A sessão dura 30 dias neste aparelho.'
+        : 'Entre com a senha antiga uma última vez: em seguida você cria o PIN que vai usar daqui para frente.'));
+      setTimeout(() => inp.focus(), 60);
     });
   },
-  // primeira vez: criar a senha pelo próprio app (só funciona enquanto não existir senha)
+  // novo PIN digitado duas vezes; devolve o PIN ou mostra o erro
+  newPinFields(f) {
+    const a = this.pinField('Novo PIN (4 a 8 números)', { autocomplete: 'new-password' });
+    const c = this.pinField('Repita o PIN', { autocomplete: 'new-password' });
+    f.append(a, c);
+    return () => {
+      const err = $('.login-err', f);
+      if (!/^\d{4,8}$/.test(a.value)) { err.textContent = 'O PIN precisa ter de 4 a 8 números'; a.focus(); return null; }
+      if (a.value !== c.value) { err.textContent = 'Os PINs não conferem'; c.value = ''; c.focus(); return null; }
+      return a.value;
+    };
+  },
+  // primeira vez: criar o PIN pelo próprio app (só funciona enquanto não existir PIN)
   setup(then) {
     Sheet.open((b) => {
-      Sheet.header(b, 'Criar senha de administrador');
-      b.appendChild(el('div', 'sheet-note', 'Ainda não existe senha. Crie uma agora — ela será pedida para criar pastas, renomear, mover, excluir e editar tags. Depois de criada, só quem souber a senha pode trocá-la.'));
-      const f = el('form', 'login-form');
-      f.innerHTML = '<input type="password" autocomplete="new-password" placeholder="Nova senha (mín. 4 caracteres)" minlength="4" required>' +
-        '<input type="password" autocomplete="new-password" placeholder="Repita a senha" minlength="4" required><button class="btn primary">Criar senha</button><div class="login-err"></div>';
+      Sheet.header(b, 'Criar PIN de administrador');
+      b.appendChild(el('div', 'sheet-note', 'Ainda não existe PIN. Crie um agora (de 4 a 8 números) — ele será pedido para criar pastas, renomear, mover, excluir e editar tags. Depois de criado, só quem souber o PIN pode trocá-lo.'));
+      const f = el('form', 'login-form pin-form');
+      const get = this.newPinFields(f);
+      f.append(el('button', 'btn primary', 'Criar PIN'), el('div', 'login-err'));
       f.onsubmit = async (ev) => {
         ev.preventDefault();
-        const [a, c] = [...f.querySelectorAll('input')].map((i) => i.value);
-        const err = $('.login-err', f);
-        if (a !== c) { err.textContent = 'As senhas não conferem'; return; }
+        $('.login-err', f).textContent = '';
+        const pin = get(); if (!pin) return;
         try {
-          await apiPost('admin/setup', null, { password: a });
-          this.enabled = true; this.logged = true; Sheet.close();
-          toast('Senha criada · modo administrador ativado');
+          await apiPost('admin/setup', null, { pin });
+          this.enabled = true; this.logged = true; this.pin = true; this.pinLen = pin.length; Sheet.close();
+          toast('PIN criado · modo administrador ativado');
           Side.render(); B.render(); this.readonlyWarning();
           if (then) whenHistoryIdle(then);
-        } catch (e) { err.textContent = e.message; }
+        } catch (e) { $('.login-err', f).textContent = e.message; }
       };
       b.appendChild(f);
       this.readonlyNote(b);
       setTimeout(() => $('input', f).focus(), 60);
     });
   },
-  changePassword() {
+  // trocar o PIN — ou trocar a senha antiga por um PIN (current: a senha que acabou de ser digitada ao entrar)
+  changePin(current = null, then = null) {
+    const fromPassword = !this.pin;
     Sheet.open((b) => {
-      Sheet.header(b, 'Trocar senha de administrador');
-      const f = el('form', 'login-form');
-      f.innerHTML = '<input type="password" autocomplete="current-password" placeholder="Senha atual" required>' +
-        '<input type="password" autocomplete="new-password" placeholder="Nova senha (mín. 4 caracteres)" minlength="4" required>' +
-        '<input type="password" autocomplete="new-password" placeholder="Repita a nova senha" minlength="4" required><button class="btn primary">Trocar</button><div class="login-err"></div>';
+      Sheet.header(b, fromPassword ? 'Trocar a senha por um PIN' : 'Trocar PIN de administrador');
+      if (fromPassword) b.appendChild(el('div', 'sheet-note', 'O modo administrador agora usa um PIN de 4 a 8 números no lugar da senha. Crie o seu:'));
+      const f = el('form', 'login-form pin-form');
+      let cur = null;
+      if (current == null) {
+        cur = fromPassword ? el('input') : this.pinField('PIN atual', { autocomplete: 'current-password' });
+        if (fromPassword) { cur.type = 'password'; cur.autocomplete = 'current-password'; cur.placeholder = 'Senha atual'; cur.required = true; }
+        f.appendChild(cur);
+      }
+      const get = this.newPinFields(f);
+      f.append(el('button', 'btn primary', fromPassword ? 'Criar PIN' : 'Trocar'), el('div', 'login-err'));
       f.onsubmit = async (ev) => {
         ev.preventDefault();
-        const [cur, a, c] = [...f.querySelectorAll('input')].map((i) => i.value);
-        const err = $('.login-err', f);
-        if (a !== c) { err.textContent = 'As senhas não conferem'; return; }
-        try { await apiPost('admin/password', null, { current: cur, password: a }); Sheet.close(); toast('Senha alterada'); }
-        catch (e) { err.textContent = e.message; }
+        $('.login-err', f).textContent = '';
+        const pin = get(); if (!pin) return;
+        try {
+          await apiPost('admin/pin', null, { current: current != null ? current : cur.value, pin });
+          this.pin = true; this.pinLen = pin.length;
+          Sheet.close(); toast(fromPassword ? 'PIN criado · use-o daqui para frente' : 'PIN alterado');
+          if (then) whenHistoryIdle(then);
+        } catch (e) { $('.login-err', f).textContent = e.message; }
       };
       b.appendChild(f);
+      if (current != null) b.appendChild(el('div', 'sheet-note', 'Você já está no modo administrador. Se preferir, feche e crie o PIN depois pelo menu ⋮ → Trocar senha por PIN.'));
       setTimeout(() => $('input', f).focus(), 60);
     });
   },
@@ -887,7 +941,7 @@ const Admin = {
   menuRows(b) {
     Sheet.header(b, 'Administrador');
     if (!this.logged) {
-      Sheet.row(b, { ico: 'lock', label: this.enabled ? 'Entrar no modo administrador' : 'Criar senha de administrador', onClick: () => this.login() });
+      Sheet.row(b, { ico: 'lock', label: this.enabled ? 'Entrar no modo administrador' : 'Criar PIN de administrador', onClick: () => this.login() });
       return;
     }
     this.readonlyNote(b);
@@ -899,7 +953,7 @@ const Admin = {
     if (!B.tagView) Sheet.row(b, { ico: 'add', label: 'Nova pasta aqui', onClick: () => this.newFolder() });
     Sheet.row(b, { ico: 'compress', label: 'Compressor (deixar vídeos menores)', chevron: true, onClick: () => Compress.status() });
     Sheet.row(b, { ico: 'delete', label: 'Lixeira', onClick: () => this.trash() });
-    if (!this.fromEnv) Sheet.row(b, { ico: 'lock', label: 'Trocar senha de administrador', onClick: () => this.changePassword() });
+    if (!this.fromEnv) Sheet.row(b, { ico: 'lock', label: this.pin ? 'Trocar PIN de administrador' : 'Trocar senha por PIN', onClick: () => this.changePin() });
     Sheet.row(b, { ico: 'lock', label: 'Sair do modo administrador', onClick: () => { Sheet.close(); this.logout(); } });
   },
   itemRows(b, e) {

@@ -69,7 +69,7 @@ Se a reprodução direta falhar, o player tenta o próximo modo sozinho. No menu
 
 ## Gerenciar arquivos (modo administrador) e tags
 
-1. No app: menu ⋮ → **Criar senha de administrador** (só aparece enquanto não existe senha; depois vira **Entrar no modo administrador**). Para trocar: menu ⋮ → *Trocar senha de administrador*. Alternativa: definir a variável `ADMIN_PASSWORD` no app (tem prioridade).
+1. No app: menu ⋮ → **Criar PIN de administrador** (de 4 a 8 números; só aparece enquanto não existe PIN; depois vira **Entrar no modo administrador**). Para trocar: menu ⋮ → *Trocar PIN de administrador*. Alternativa: definir a variável `ADMIN_PIN` no app (tem prioridade). Quem já tinha senha entra com ela uma última vez e o app pede para criar o PIN. Depois de 5 PINs errados o aparelho fica bloqueado por 5 min (o tempo dobra a cada erro seguinte); 30 erros em 1 hora bloqueiam a entrada para todos por 30 min.
 2. As pastas precisam estar graváveis (sem `:ro` nos volumes). Se estiverem somente leitura, o próprio menu avisa quais e como liberar.
 3. Selecionar vários: segure um item e arraste o dedo pelos outros (celular), ou Ctrl/⌘+clique, Shift+clique e arrastar um retângulo com o mouse (PC). **Selecionar tudo** fica na barra de seleção e no menu ⋮. A barra tem **Tags**, **Mover**, **Renomear** e **Excluir**. No PC: `Ctrl+A`, `F2` renomeia, `Delete` exclui, `Esc` sai.
    - **Renomear em lote** (vários selecionados → ✏): *Novo nome* com numeração (`Férias ##` → Férias 01, 02…), *Acrescentar* texto antes/depois do nome ou *Substituir* um trecho; prévia mostra antes → depois e bloqueia nomes repetidos.
@@ -174,7 +174,7 @@ Se a GPU falhar com algum arquivo, o servidor volta automaticamente para convers
 | `PREVIEW_CONCURRENCY` | `1` | Prévias geradas em paralelo |
 | `SEARCH_INDEX_TTL` | `600` | Segundos até reindexar a pesquisa |
 | `DATA_DIR` | `CACHE_DIR` | Onde ficam `favorites.json`, `tags.json` e `trash.json` |
-| `ADMIN_PASSWORD` | vazio | Senha do modo administrador (opcional: dá para criar a senha pelo app) |
+| `ADMIN_PIN` | vazio | PIN do modo administrador, 4 a 8 números (opcional: dá para criar o PIN pelo app). `ADMIN_PASSWORD` de instalações antigas ainda funciona |
 | `SHOW_HIDDEN` | `0` | `1` mostra arquivos ocultos (`.x`, `@eaDir`…) |
 
 ## Compressor (deixar vídeos menores sem bagunçar)
