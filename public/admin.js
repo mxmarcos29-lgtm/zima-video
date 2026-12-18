@@ -116,7 +116,7 @@ function makeTagSystem(cfg) {
     const crumbs = $('#crumbs'); crumbs.innerHTML = '';
     const home = el('button', 'crumb', `${icon('home')}Início`); home.onclick = () => B.load(''); crumbs.appendChild(home);
     const c = el('span', 'crumb current', `${this.face(this.byName[tag]) ? this.dot(this.byName[tag], 'crumb-av') : icon(cfg.ico)}${esc(tag)}`); crumbs.appendChild(c);
-    ['#favorites', '#continue', '#tag-home', '#tag-filter', '#label-home', '#label-filter'].forEach((s) => $(s).classList.add('hidden'));
+    ['#favorites', '#continue', '#tag-home', '#tag-filter', '#label-home', '#label-filter', '#fav-page'].forEach((s) => $(s).classList.add('hidden'));
     const list = $('#list');
     list.className = 'list' + (prefs.view === 'grid' ? ' grid' : '');
     list.innerHTML = '';
@@ -141,6 +141,21 @@ function makeTagSystem(cfg) {
     box.querySelector('h2, .tag-home-top').replaceWith(head);
     const row = $(cfg.homeListId); row.innerHTML = '';
     row.classList.toggle('hidden', !!this.folded.home);
+    row.classList.toggle('stories', cfg.kind === 'people');
+    if (cfg.kind === 'people') {
+      // estilo "stories": foto redonda com anel na cor da pessoa (dourado se favorita), número de vídeos e nome
+      for (const t of used) {
+        const b = el('button', `story${t.fav ? ' fav' : ''}`);
+        b.style.setProperty('--c', t.color || '#888');
+        b.title = `${t.name} — ${t.count} ${t.count > 1 ? 'itens' : 'item'}`;
+        b.innerHTML = `<span class="story-ring">${this.dot(t, 'story-av tp-av')}</span>`
+          + `${t.fav ? '<span class="story-star"><svg><use href="#i-star"/></svg></span>' : ''}<span class="story-n">${t.count}</span>`
+          + `<span class="story-name">${esc(t.name)}</span>`;
+        b.onclick = () => this.openView(t.name);
+        row.appendChild(b);
+      }
+      return;
+    }
     for (const t of used) {
       const f = this.face(t);
       const b = el('button', `tag tag-btn ${cfg.chipCls}${t.fav ? ' fav' : ''}`, `${f ? `<img class="tag-av" src="${f}" alt="" loading="lazy">` : ''}${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(t.name)}<small>${t.count}</small>`);
@@ -377,7 +392,7 @@ const Tags = makeTagSystem({ kind: 'people', field: 'tags', q: {}, hash: 'tag', 
 const Labels = makeTagSystem({ kind: 'labels', field: 'labels', q: { kind: 'labels' }, hash: 'label', ico: 'tag', chipCls: 'tag-label', foldKey: 'labelsFolded',
   filterId: '#label-filter', homeId: '#label-home', homeListId: '#label-home-list',
   w: { one: 'tag', many: 'tags', Many: 'Tags', the: 'a tag', All: 'Todas as tags' } });
-const tagSysOf = (kind) => (kind === 'labels' ? Labels : Tags);
+const tagSysOf = (kind) => (kind === 'fav' ? FavView : kind === 'labels' ? Labels : Tags);
 // as duas listas de chips de um item (pessoas e tags) numa linha só
 function itemChips(e) {
   const h = Tags.chipList(e.tags) + Labels.chipList(e.labels);

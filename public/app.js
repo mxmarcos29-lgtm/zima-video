@@ -246,6 +246,7 @@ addEventListener('popstate', (e) => {
 });
 // #tag=Nome (Pessoas) ou #label=Nome (Tags)
 function tagFromHash() {
+  if (location.hash === '#favoritos') return { sys: FavView, name: FavView.NAME };
   const m = /^#(tag|label)=(.*)$/.exec(location.hash);
   try { return m ? { sys: m[1] === 'label' ? Labels : Tags, name: decodeURIComponent(m[2]) } : null; } catch { return null; }
 }
@@ -299,7 +300,7 @@ const Fav = {
   apply(r) { this.items = r.items || []; this.set = new Set(this.items.map((i) => i.path)); Side.render(); },
   async load() { try { this.apply(await api('favorites')); } catch { /* sem favoritos */ } },
   // as pessoas de um vídeo mudaram (marcou/desmarcou): os grupos dos favoritos acompanham
-  refreshSoon() { if (!this.items.length) return; clearTimeout(this._t); this._t = setTimeout(() => this.load().then(() => { if (!B.path && !B.tagView) B.renderFavorites(); }), 600); },
+  refreshSoon() { if (!this.items.length) return; clearTimeout(this._t); this._t = setTimeout(() => this.load().then(() => { if (B.tagSys === FavView) FavView.renderView(); else if (!B.path && !B.tagView) B.renderFavorites(); }), 600); },
   has(p) { return this.set.has(p); },
   async toggle(p, name) {
     const on = !this.has(p);
@@ -336,10 +337,10 @@ const Side = {
       this.link(box, 'compress', 'Compressor', false, () => { if (Search.open) Search.close(true); Compress.status(); });
     }
     if (Fav.items.length) {
-      // pastas uma a uma; vídeos e fotos num link só (na tela inicial ficam separados por pessoa)
+      // pastas uma a uma; vídeos e fotos ficam só na página própria (separados por pessoa)
       box.appendChild(el('div', 'side-h', 'Favoritos'));
       const media = Fav.items.filter(isFavMedia);
-      if (media.length) this.link(box, 'video', `Vídeos favoritos (${media.length})`, false, () => { if (Search.open) Search.close(true); showFavorites(); }, true);
+      if (media.length) this.link(box, 'video', `Vídeos favoritos (${media.length})`, B.tagSys === FavView, () => FavView.openView(), true);
       for (const f of Fav.items.filter((x) => !isFavMedia(x))) {
         this.link(box, typeIcon(f.type), f.name, f.type === 'dir' && f.path === cur, () => { if (Search.open) Search.close(true); openEntry(f); }, true);
       }
@@ -435,6 +436,7 @@ const B = {
     const seq = ++this.loadSeq;
     if (p !== this.path || this.tagView) { Tags.filter.clear(); Labels.filter.clear(); }
     const fromTag = !!this.tagView; this.tagView = null; this.tagSys = null;
+    $('#fav-page').classList.add('hidden');
     if (push && (p !== this.path || fromTag)) history.pushState({ dir: p }, '', '#/' + encodeURIComponent(p).replace(/%2F/g, '/'));
     this.path = p;
     this.renderChrome();
@@ -560,63 +562,21 @@ const B = {
     Preview.refresh();
   },
 
-  // Favoritos na tela inicial: vídeos e fotos separados por pessoa (um vídeo com duas pessoas aparece nas duas
-  // fileiras); pastas e outros arquivos numa lista no fim.
+  // Favoritos na tela inicial: só pastas e outros arquivos. Os vídeos e fotos ficam numa página própria
+  // (FavView), que precisa ser aberta — a entrada "Vídeos favoritos" é o primeiro item da lista.
   renderFavorites() {
     const sec = $('#favorites');
     const items = this.path ? [] : Fav.items;
+    const media = items.filter(isFavMedia);
+    const rest = items.filter((e) => !isFavMedia(e));
     sec.classList.toggle('hidden', !items.length);
-    const box = $('#fav-groups'); box.innerHTML = '';
     const ul = $('#fav-list');
     ul.className = 'list' + (prefs.view === 'grid' ? ' grid' : '');
     ul.innerHTML = '';
     if (!items.length) return;
-    const media = items.filter((e) => isFavMedia(e) && !e.missing);
-    const rest = items.filter((e) => !isFavMedia(e) || e.missing);
-    // pessoas: favoritas primeiro, depois quem tem mais favoritos, depois A–Z
-    const groups = new Map();
-    for (const e of media) for (const t of (e.tags && e.tags.length ? e.tags : [''])) { if (!groups.has(t)) groups.set(t, []); groups.get(t).push(e); }
-    const order = [...groups.keys()].sort((a, b) => (!a) - (!b) || !!(Tags.byName[b] || {}).fav - !!(Tags.byName[a] || {}).fav
-      || groups.get(b).length - groups.get(a).length || collator.compare(a, b));
-    const SHOW = 8;
-    const frag = document.createDocumentFragment();
-    order.forEach((t, gi) => {
-      const list = groups.get(t);
-      const g = el('div', 'fav-group' + (gi >= SHOW && !this.favAll ? ' hidden' : ''));
-      const h = el('div', 'fav-gh');
-      const tag = t ? Tags.byName[t] : null;
-      h.innerHTML = t ? `${Tags.dot(tag || { name: t }, 'tag-dot fav-av')}<b>${esc(t)}</b><small>${list.length}</small>` : `<b>Sem pessoa marcada</b><small>${list.length}</small>`;
-      if (t) {
-        const all = el('button', 'fav-all', `Todos de ${esc(t.split(' ')[0])}`); all.onclick = () => Tags.openView(t);
-        h.appendChild(all);
-      }
-      g.appendChild(h);
-      const row = el('div', 'hscroll fav-row');
-      for (const e of list) row.appendChild(favCard(e, list));
-      g.appendChild(row);
-      frag.appendChild(g);
-    });
-    box.appendChild(frag);
-    if (order.length > SHOW && !this.favAll) {
-      const more = el('button', 'btn fav-more', `Mostrar mais ${order.length - SHOW} pessoa(s)`);
-      more.onclick = () => { this.favAll = true; box.querySelectorAll('.fav-group.hidden').forEach((x) => x.classList.remove('hidden')); more.remove(); };
-      box.appendChild(more);
-    }
-    $('#fav-rest-h').classList.toggle('hidden', !rest.length || !media.length);
     const lf = document.createDocumentFragment();
-    for (const e of rest) {
-      const li = renderItem(e, { showPath: true });
-      if (e.missing) {
-        li.classList.add('missing');
-        $('.item-meta', li).textContent = 'não encontrado (movido ou apagado)';
-        li.onclick = () => Sheet.open((b) => {
-          b.appendChild(el('div', 'sheet-title', esc(e.name)));
-          b.appendChild(el('div', 'sheet-note', 'Este item não existe mais no servidor.'));
-          Sheet.row(b, { ico: 'close', label: 'Remover dos favoritos', onClick: () => { Sheet.close(); Fav.toggle(e.path, e.name); } });
-        });
-      }
-      lf.appendChild(li);
-    }
+    if (media.length) lf.appendChild(favEntry(media));
+    for (const e of rest) lf.appendChild(e.missing ? missingItem(e) : renderItem(e, { showPath: true }));
     ul.appendChild(lf);
     if (this.entries.length) { const h = el('div', 'list-h', 'Pastas e arquivos'); sec.appendChild(h); }
   },
@@ -695,10 +655,86 @@ function favCard(e, list) {
   bindLongPress(c, () => itemMenu(e));
   return c;
 }
-function showFavorites() {
-  const go = () => { const s = $('#favorites'); if (s) s.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
-  if (B.path || B.tagView) { B.load('').then(() => setTimeout(go, 50)); } else go();
+function favEntry(media) {
+  const n = media.length; const vids = media.every((e) => e.type === 'video');
+  const li = el('li', 'item dir fav-entry'); li.tabIndex = 0;
+  li.innerHTML = `<div class="thumb">${icon('star')}</div><div class="item-body"><div class="item-name">Vídeos favoritos</div>`
+    + `<div class="item-meta">${n} ${vids ? (n > 1 ? 'vídeos' : 'vídeo') : (n > 1 ? 'itens' : 'item')} · separados por pessoa</div></div>`
+    + `<svg class="fav-entry-go" aria-hidden="true"><use href="#i-right"/></svg>`;
+  li.onclick = () => FavView.openView();
+  li.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); li.click(); } };
+  return li;
 }
+function missingItem(e) {
+  const li = renderItem(e, { showPath: true });
+  li.classList.add('missing');
+  $('.item-meta', li).textContent = 'não encontrado (movido ou apagado)';
+  li.onclick = () => Sheet.open((b) => {
+    b.appendChild(el('div', 'sheet-title', esc(e.name)));
+    b.appendChild(el('div', 'sheet-note', 'Este item não existe mais no servidor.'));
+    Sheet.row(b, { ico: 'close', label: 'Remover dos favoritos', onClick: () => { Sheet.close(); Fav.toggle(e.path, e.name); } });
+  });
+  return li;
+}
+function showFavorites() { FavView.openView(); }
+
+// Página "Vídeos favoritos": uma fileira por pessoa (um vídeo com duas pessoas aparece nas duas).
+// Funciona como a página de uma pessoa (B.tagView/B.tagSys), então voltar/avançar e o endereço #favoritos funcionam.
+const FavView = {
+  NAME: '★ favoritos', cfg: { kind: 'fav' },
+  openView(_n, push = true) {
+    if (Search.open) Search.close(true);
+    if (push) history.pushState({ tag: this.NAME, kind: 'fav' }, '', '#favoritos');
+    if (B.ctrl) B.ctrl.abort();
+    Tags.filter.clear(); Labels.filter.clear();
+    B.tagView = this.NAME; B.tagSys = this; B.entries = []; B.loadSeq++;
+    this.renderView();
+    scrollTo(0, 0);
+    Fav.load().then(() => { if (B.tagSys === this) this.renderView(); });
+  },
+  renderView() {
+    $('#btn-up').classList.remove('hidden');
+    $('#title').textContent = 'Vídeos favoritos';
+    const crumbs = $('#crumbs'); crumbs.innerHTML = '';
+    const home = el('button', 'crumb', `${icon('home')}Início`); home.onclick = () => B.load(''); crumbs.appendChild(home);
+    crumbs.appendChild(el('span', 'crumb current', `${icon('star')}Vídeos favoritos`));
+    ['#favorites', '#continue', '#tag-home', '#tag-filter', '#label-home', '#label-filter', '#quickbar', '#vf-bar', '#loading'].forEach((x) => $(x).classList.add('hidden'));
+    $('#list').innerHTML = '';
+    const media = Fav.items.filter(isFavMedia);
+    const ok = media.filter((e) => !e.missing);
+    const miss = media.filter((e) => e.missing);
+    $('#fav-page').classList.remove('hidden');
+    const box = $('#fav-groups'); box.innerHTML = '';
+    // pessoas: favoritas primeiro, depois quem tem mais favoritos, depois A–Z; "sem pessoa" no fim
+    const groups = new Map();
+    for (const e of ok) for (const t of (e.tags && e.tags.length ? e.tags : [''])) { if (!groups.has(t)) groups.set(t, []); groups.get(t).push(e); }
+    const order = [...groups.keys()].sort((a, b) => (!a) - (!b) || !!(Tags.byName[b] || {}).fav - !!(Tags.byName[a] || {}).fav
+      || groups.get(b).length - groups.get(a).length || collator.compare(a, b));
+    const frag = document.createDocumentFragment();
+    for (const t of order) {
+      const list = groups.get(t);
+      const g = el('div', 'fav-group');
+      const h = el('div', 'fav-gh');
+      const tag = t ? Tags.byName[t] : null;
+      h.innerHTML = t ? `${Tags.dot(tag || { name: t }, 'tag-dot fav-av')}<b>${esc(t)}</b>${tag && tag.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}<small>${list.length}</small>`
+        : `<b>Sem pessoa marcada</b><small>${list.length}</small>`;
+      if (t) { const all = el('button', 'fav-all', `Todos de ${esc(t.split(' ')[0])}`); all.onclick = () => Tags.openView(t); h.appendChild(all); }
+      g.appendChild(h);
+      const row = el('div', 'hscroll fav-row');
+      for (const e of list) row.appendChild(favCard(e, list));
+      g.appendChild(row);
+      frag.appendChild(g);
+    }
+    box.appendChild(frag);
+    $('#fav-miss-h').classList.toggle('hidden', !miss.length);
+    const mu = $('#fav-miss'); mu.innerHTML = '';
+    for (const e of miss) mu.appendChild(missingItem(e));
+    $('#empty').classList.toggle('hidden', !!media.length);
+    if (!media.length) $('#empty').innerHTML = `${icon('star')}Nenhum vídeo favorito ainda<br><small>Toque na ★ ao lado de um vídeo, ou aperte S no player</small>`;
+    document.title = 'Vídeos favoritos — Zima Video';
+    Side.render(); Admin.afterRender();
+  },
+};
 
 function renderItem(e, { showPath = false, highlight = null } = {}) {
   const li = el('li', `item ${e.type}`);
