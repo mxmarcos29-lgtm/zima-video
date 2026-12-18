@@ -53,33 +53,33 @@ const store = {
 const prefs = Object.assign({
   view: 'list', sort: 'name', mediaOnly: true, autoplay: true, loop: false,
   subLang: '', audioLang: '', rate: 1, volume: 1, muted: false, quality: 0, previews: true,
-  theme: 'dark', accent: 'amber',
+  theme: 'dark', accent: 'purple',
 }, store.get('prefs', {}));
 const savePrefs = () => store.set('prefs', prefs);
 
-// temas e cores de destaque (Obsidian / OLED / Claro)
+// visual "vidro": modo escuro (preto) ou claro, com destaque roxo ou azul. Os ícones são de vidro:
+// uma forma sólida na cor de destaque atrás e uma de vidro fosco na frente (símbolos em index.html, cores via --g-*).
 const THEMES = {
-  dark: { label: 'Obsidian', meta: '#0c0d10' },
-  oled: { label: 'OLED Puro', meta: '#000000' },
-  light: { label: 'Claro', meta: '#f4f5f8' },
+  dark: { label: 'Escuro', meta: '#000000' },
+  light: { label: 'Claro', meta: '#f3f5fb' },
 };
 const ACCENTS = {
-  amber: { label: 'Âmbar', c: '#f59e0b', c2: '#fbbf24', fg: '#111318' },
-  purple: { label: 'Roxo', c: '#7c5cff', c2: '#a18bff', fg: '#ffffff' },
-  blue: { label: 'Azul', c: '#3b82f6', c2: '#60a5fa', fg: '#ffffff' },
-  green: { label: 'Esmeralda', c: '#10b981', c2: '#34d399', fg: '#06281e' },
-  rose: { label: 'Coral', c: '#f43f5e', c2: '#fb7185', fg: '#ffffff' },
-  cyan: { label: 'Ciano', c: '#06b6d4', c2: '#22d3ee', fg: '#082f49' },
+  purple: { label: 'Roxo', light: ['#7c3aed', '#7c3aed'], dark: ['#8b5cf6', '#a78bfa'], ring: '#c4a8ff' },
+  blue: { label: 'Azul', light: ['#1f4dff', '#1f4dff'], dark: ['#4c6fff', '#7b93ff'], ring: '#8fa8ff' },
 };
+if (!THEMES[prefs.theme]) prefs.theme = 'dark'; // temas antigos (Obsidian, OLED) viram o escuro
+if (!ACCENTS[prefs.accent]) prefs.accent = 'purple';
 function applyAppearance() {
   const th = THEMES[prefs.theme] ? prefs.theme : 'dark';
-  const ac = ACCENTS[prefs.accent] || ACCENTS.amber;
+  const ac = ACCENTS[prefs.accent] || ACCENTS.purple;
+  const [c, c2] = ac[th];
   document.documentElement.dataset.theme = th;
   const rs = document.documentElement.style;
-  rs.setProperty('--accent', ac.c);
-  rs.setProperty('--accent-2', th === 'light' ? ac.c : ac.c2);
-  rs.setProperty('--accent-fg', ac.fg);
-  rs.setProperty('--accent-soft', `color-mix(in srgb, ${ac.c} 16%, transparent)`);
+  rs.setProperty('--accent', c);
+  rs.setProperty('--accent-2', c2);
+  rs.setProperty('--accent-fg', '#ffffff');
+  rs.setProperty('--accent-soft', `color-mix(in srgb, ${c} ${th === 'light' ? 10 : 18}%, transparent)`);
+  rs.setProperty('--ring-2', ac.ring);
   const mt = document.querySelector('meta[name="theme-color"]');
   if (mt) mt.content = THEMES[th].meta;
 }
@@ -99,7 +99,7 @@ function appearanceMenu(back) {
     b.appendChild(el('div', 'sheet-title', 'Cor de destaque'));
     const ar = el('div', 'accent-row');
     for (const [k, a] of Object.entries(ACCENTS)) {
-      const sw = el('button', 'accent-sw' + (prefs.accent === k ? ' on' : ''), `<i style="background:${a.c}"></i><span>${esc(a.label)}</span>`);
+      const sw = el('button', 'accent-sw' + (prefs.accent === k ? ' on' : ''), `<i style="background:${a.light[0]}"></i><span>${esc(a.label)}</span>`);
       sw.onclick = () => { prefs.accent = k; savePrefs(); applyAppearance(); appearanceMenu(back); };
       ar.appendChild(sw);
     }
@@ -324,7 +324,7 @@ const Side = {
   },
   link(box, ico, label, active, onClick, star = false) {
     const b = el('button', 'side-link' + (active ? ' active' : ''));
-    b.innerHTML = (star ? '<svg class="fav-star"><use href="#i-star"/></svg>' : icon(ico)) + `<span>${esc(label)}</span>`;
+    b.innerHTML = (star ? '<svg class="side-star"><use href="#i-star"/></svg>' : icon(ico)) + `<span>${esc(label)}</span>`;
     b.title = label; b.onclick = onClick; box.appendChild(b);
   },
   render() {
@@ -898,7 +898,7 @@ function browserMenu() {
     Sheet.header(b, 'Exibição e Aparência');
     Sheet.row(b, { ico: 'sort', label: 'Ordenar por', value: curSort, chevron: true, onClick: () => sortSubMenu(browserMenu) });
     Sheet.row(b, { ico: 'autoplay', label: 'Mostrar', value: curFilter, chevron: true, onClick: () => filterSubMenu(browserMenu) });
-    Sheet.row(b, { ico: 'palette', label: 'Aparência e tema', value: `${(THEMES[prefs.theme] || THEMES.dark).label} · ${(ACCENTS[prefs.accent] || ACCENTS.amber).label}`, chevron: true, onClick: () => appearanceMenu(browserMenu) });
+    Sheet.row(b, { ico: 'palette', label: 'Aparência e tema', value: `${(THEMES[prefs.theme] || THEMES.dark).label} · ${(ACCENTS[prefs.accent] || ACCENTS.purple).label}`, chevron: true, onClick: () => appearanceMenu(browserMenu) });
     Sheet.row(b, { ico: 'video', label: 'Somente mídia e pastas', toggle: true, on: prefs.mediaOnly, onClick: (ev) => { prefs.mediaOnly = !prefs.mediaOnly; savePrefs(); ev.currentTarget.classList.toggle('on', prefs.mediaOnly); B.render(); } });
     Sheet.row(b, { ico: 'autoplay', label: 'Prévia em vídeo nas miniaturas', toggle: true, on: prefs.previews, onClick: (ev) => { prefs.previews = !prefs.previews; savePrefs(); ev.currentTarget.classList.toggle('on', prefs.previews); if (!prefs.previews) Preview.stop(); else Preview.refresh(); } });
     Sheet.row(b, { ico: prefs.view === 'grid' ? 'list' : 'grid', label: prefs.view === 'grid' ? 'Ver em lista' : 'Ver em grade', onClick: () => { toggleView(); Sheet.close(); } });

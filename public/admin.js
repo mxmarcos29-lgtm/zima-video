@@ -36,7 +36,11 @@ function makeTagSystem(cfg) {
   dot(t, cls = 'tag-dot') {
     const f = this.face(t);
     if (f) return `<img class="${cls} tag-av" src="${f}" alt="" loading="lazy">`;
-    // pessoa ainda sem foto: iniciais na cor dela (nos lugares grandes)
+    // pessoa ainda sem foto: avatar de vidro na cor de destaque, com as iniciais nos lugares grandes
+    if (cfg.kind === 'people' && t) {
+      const ini = /tp-av|tp-fav-av|story-av|fav-av/.test(cls) ? t.name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase() : '';
+      return `<svg class="${cls} g-av" viewBox="0 0 48 48" aria-hidden="true"><use href="#g-avatar"/>${ini ? `<text x="21.5" y="31.6" text-anchor="middle">${esc(ini)}</text>` : ''}</svg>`;
+    }
     const big = cfg.kind === 'people' && /tp-av|tp-fav-av/.test(cls);
     const ini = big && t ? t.name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase() : '';
     const sym = !big && cfg.kind === 'labels' && /tp-fav-av/.test(cls) ? icon('tag') : '';
