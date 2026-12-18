@@ -2,6 +2,8 @@
 /* Zima Video — Reconhecimento facial: pessoas sugeridas pelo nome dos arquivos e pelo rosto (ajudante no PC) */
 
 const People = (() => {
+  // pessoa sem foto: avatar de vidro (símbolo #g-avatar), no lugar da bola colorida
+  const PP_GAV = '<svg class="pp-gav" viewBox="0 0 48 48" aria-hidden="true"><use href="#g-avatar"/></svg>';
   let root = null; let open = false; let tab = 'faces';
   const crop = (id) => `/api/people/crop?${qs({ id })}`;
   const pct = (x) => `${Math.round(x * 100)}%`;
@@ -229,7 +231,7 @@ const People = (() => {
     const pl = el('div', 'pp-people');
     for (const t of Tags.favFirst(ps)) {
       const b = el('button', 'pp-person');
-      b.innerHTML = `<span class="pp-avatar" style="--c:${t.color}">${t.face ? `<img data-crop="${t.face}" alt="" loading="lazy">` : ''}</span><span class="pp-p-n">${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(t.name)}</span><small>${t.count} item(ns)</small>`;
+      b.innerHTML = `<span class="pp-avatar" style="--c:${t.color}">${t.face ? `<img data-crop="${t.face}" alt="" loading="lazy">` :PP_GAV}</span><span class="pp-p-n">${t.fav ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(t.name)}</span><small>${t.count} item(ns)</small>`;
       b.onclick = () => personSheet(t);
       pl.appendChild(b);
     }
@@ -240,7 +242,7 @@ const People = (() => {
   // ids dos grupos sem nome (a tela só tem os primeiros rostos de cada um; o servidor completa pelo id)
   const clIds = (c) => c.ids || (c.id ? [c.id] : []);
   const personFace = (tag) => (Tags.byName[tag] || {}).face || ((deskData && deskData.persons.find((x) => x.tag === tag)) || {}).face || null;
-  const personAv = (t, cls = '') => `<span class="pp-avatar ${cls}" style="--c:${t.color || '#888'}">${personFace(t.name) ? `<img data-crop="${personFace(t.name)}" alt="" loading="lazy">` : ''}</span>`;
+  const personAv = (t, cls = '') => `<span class="pp-avatar ${cls}" style="--c:${t.color || '#888'}">${personFace(t.name) ? `<img data-crop="${personFace(t.name)}" alt="" loading="lazy">` :PP_GAV}</span>`;
   // dar nome a um grupo de rostos
   function nameSheet(c, tile, onDone) {
     const gone = () => {
@@ -1126,7 +1128,7 @@ const People = (() => {
       const shownP = persons.filter((x) => !k || Tags.key(x.tag).includes(k)).sort((a, b) => (favOf(b) - favOf(a)) || collator.compare(a.tag, b.tag));
       for (const p of shownP) {
         const b = el('button', 'pd-p' + (deskView.person === p.tag ? ' on' : ''));
-        b.innerHTML = `<span class="pp-avatar pd-pav" style="--c:${p.color}">${faceOf(p) ? `<img data-crop="${faceOf(p)}" alt="" loading="lazy">` : ''}</span><span class="pd-pn">${favOf(p) ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(p.tag)}</span>`
+        b.innerHTML = `<span class="pp-avatar pd-pav" style="--c:${p.color}">${faceOf(p) ? `<img data-crop="${faceOf(p)}" alt="" loading="lazy">` :PP_GAV}</span><span class="pd-pn">${favOf(p) ? '<svg class="fav-star"><use href="#i-star"/></svg>' : ''}${esc(p.tag)}</span>`
           + `${p.sugg ? `<b class="pd-badge" title="sugestões para revisar">${p.sugg}</b>` : ''}<small>${p.count}</small>`;
         b.onclick = () => { personTab = p.sugg ? 'sugs' : 'refs'; setView({ person: p.tag }); };
         // soltar um grupo de rostos aqui = é esta pessoa
@@ -1416,7 +1418,7 @@ const People = (() => {
     const r = await api('people/person', { tag });
     const head = el('div', 'pd-person-h');
     const face = t.face || p.face;
-    head.innerHTML = `<span class="pp-avatar pd-big" style="--c:${t.color}">${face ? `<img data-crop="${face}" alt="">` : ''}</span>
+    head.innerHTML = `<span class="pp-avatar pd-big" style="--c:${t.color}">${face ? `<img data-crop="${face}" alt="">` :PP_GAV}</span>
       <div class="pd-ph-t"><h1>${esc(tag)}</h1><div class="pp-sub">${p.count} vídeo(s) marcados · ${r.faces.length} rosto(s) de referência${r.neg ? ` · ${r.neg} “não é”` : ''}${(t.aliases || []).length ? ` · também: ${esc(t.aliases.join(', '))}` : ''}${p.thr && p.thr > 0.43 ? ` · exigência aumentada (pessoa parecida com outras)` : ''}</div></div>`;
     const acts = el('div', 'pd-ph-a');
     const b1 = el('button', 'btn', `${icon('video')}Ver vídeos`); b1.onclick = () => { close(); whenHistoryIdle(() => Tags.openView(tag)); };

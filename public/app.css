@@ -22,6 +22,7 @@
   --g-back: var(--accent);
   --g-front: color-mix(in srgb, var(--ring-2) 46%, #17171c);
   --g-line: rgba(255, 255, 255, .25);
+  --g-thin: var(--g-front);
   --g-blur-o: .9;
   --g-mark: #ffffff;
   --mob-nav-h: 58px;
@@ -44,6 +45,7 @@
   --shadow: 0 12px 30px rgba(16, 20, 43, .12);
   --g-front: color-mix(in srgb, var(--ring-2) 58%, #ffffff);
   --g-line: rgba(255, 255, 255, .8);
+  --g-thin: color-mix(in srgb, var(--accent) 62%, #ffffff);
   color-scheme: light;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -886,7 +888,8 @@ body.cf-light .thumb video.pv.on, body.cf-strong .thumb video.pv.on { opacity: .
 .pp-person { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px; border-radius: 12px; background: var(--surface); }
 .pp-person small { color: var(--muted); font-size: 11.5px; }
 .pp-p-n { font-size: 13.5px; font-weight: 600; text-align: center; overflow: hidden; text-overflow: ellipsis; max-width: 100%; white-space: nowrap; }
-.pp-avatar { width: 64px; height: 64px; border-radius: 50%; background: var(--c); overflow: hidden; display: block; }
+.pp-avatar { width: 64px; height: 64px; border-radius: 50%; background: var(--surface-2); overflow: hidden; display: block; }
+.pp-avatar .pp-gav { width: 100%; height: 100%; display: block; }
 .pp-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .pp-sheet-faces { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 20px 8px; }
 .pp-sheet-faces img { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: var(--surface-2); }
@@ -1487,11 +1490,10 @@ svg.g-av text { font: 800 12.5px system-ui, -apple-system, "Segoe UI", Roboto, s
 .crumb svg.g-av { width: 20px; height: 20px; }
 svg.tp-av.g-av, svg.tp-fav-av.g-av { background: var(--surface-2); }
 /* sobre fundo de destaque, no player e em avisos os ícones ficam monocromáticos (vidro branco) */
-.crumb.current, .btn.primary, .chip.active, .tag-btn.on, .player, .gallery, .toast, .split, .s-tile, .mini-bar, .theme-card.on {
-  --g-back: currentColor; --g-front: color-mix(in srgb, currentColor 40%, transparent); --g-line: transparent; --g-blur-o: 0; --g-mark: transparent;
+.crumb.current, .btn.primary, .chip.active, .tag-btn.on, .gallery, .toast, .theme-card.on {
+  --g-back: currentColor; --g-front: color-mix(in srgb, currentColor 40%, transparent); --g-thin: currentColor; --g-line: transparent; --g-blur-o: 0; --g-mark: transparent;
 }
 .icon-btn svg { width: 26px; height: 26px; }
-.player .icon-btn svg { width: 24px; height: 24px; }
 
 /* painéis sólidos e cantos mais redondos */
 .topbar { background: var(--topbar-bg); backdrop-filter: none; -webkit-backdrop-filter: none; border-bottom-color: transparent; }
@@ -1535,3 +1537,54 @@ svg.tp-av.g-av, svg.tp-fav-av.g-av { background: var(--surface-2); }
   .search-pill { border-radius: 16px; background: var(--surface); }
   .search-pill svg { width: 22px; height: 22px; }
 }
+
+/* ============================================================= player no estilo vidro */
+/* sobre o vídeo: ícones de vidro brancos com a forma de trás na cor de destaque */
+.stage, .split, .s-tile {
+  --g-back: var(--accent-2); --g-front: rgba(255, 255, 255, .92); --g-thin: #ffffff; --g-line: rgba(255, 255, 255, .55); --g-blur-o: .95; --g-mark: var(--accent);
+}
+.controls { background: linear-gradient(rgba(0,0,0,.5), rgba(0,0,0,.12) 28%, rgba(0,0,0,.12) 64%, rgba(0,0,0,.6)); }
+.ctrl-title { font-weight: 600; }
+.icon-btn.big { width: 72px; height: 72px; background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .22);
+  backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%); }
+.icon-btn.big svg { width: 40px; height: 40px; }
+.icon-btn.mid { background: rgba(255, 255, 255, .08); }
+.pill { background: rgba(16, 16, 22, .55); border: 1px solid rgba(255, 255, 255, .16); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.mode-badge { background: color-mix(in srgb, var(--accent) 60%, transparent); }
+/* barra de progresso: degradê na cor de destaque e bolinha branca com brilho */
+.seek-track { border-radius: 3px; background: rgba(255, 255, 255, .22); }
+.seek-buf { background: rgba(255, 255, 255, .35); border-radius: 3px; }
+.seek-prog { background: linear-gradient(90deg, var(--accent), var(--ring-2)); border-radius: 3px; }
+.seek-knob { background: #ffffff; box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent), 0 2px 8px rgba(0, 0, 0, .4); }
+.vol { accent-color: var(--accent-2); }
+.ripple { background: color-mix(in srgb, var(--accent) 22%, rgba(0, 0, 0, .25)); }
+/* abaixo do vídeo */
+.pill-btn { border-radius: 14px; }
+.player.max .stage { border-radius: 0 0 18px 18px; }
+@media (min-width: 1100px) { .player.max .stage, .player.max.portrait-video .stage { border-radius: 18px; } }
+
+@media (hover: hover) and (pointer: fine) {
+  /* computador: controles numa barra de vidro flutuante */
+  .controls { background: linear-gradient(rgba(0,0,0,.45), transparent 22%, transparent 72%, rgba(0,0,0,.45)); }
+  .ctrl-bottom, .player.fs .ctrl-bottom {
+    left: 12px; right: 12px; bottom: 12px; height: 52px; padding: 0 8px; border-radius: 18px;
+    background: rgba(14, 14, 20, .55); border: 1px solid rgba(255, 255, 255, .12);
+    backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);
+  }
+  .player.fs .ctrl-bottom { left: calc(20px + var(--safe-l)); right: calc(20px + var(--safe-r)); bottom: calc(18px + var(--safe-b)); }
+  .ctrl-bottom .icon-btn { border-radius: 12px; }
+  .ctrl-bottom .icon-btn:hover { background: rgba(255, 255, 255, .12); }
+  .seek, .player.fs .seek { left: 22px; right: 22px; bottom: 70px; }
+  .player.fs .seek { left: calc(30px + var(--safe-l)); right: calc(30px + var(--safe-r)); bottom: calc(76px + var(--safe-b)); }
+  .stage.show-ctrl .seek-track { border-radius: 3px; height: 5px; }
+  .seek-track > div:not(.seek-knob) { border-radius: 3px; }
+}
+
+/* menus (janelas de baixo / centrais): linhas arredondadas, seta discreta */
+.sheet { border-radius: 22px 22px 0 0; }
+.sheet .row { width: calc(100% - 16px); margin: 0 8px; padding: 12px 12px; border-radius: 14px; }
+.sheet .row > svg:first-child { width: 26px; height: 26px; }
+.row .lbl ~ svg, .row .val ~ svg { width: 18px; height: 18px; --g-back: var(--muted); --g-thin: var(--muted); --g-front: var(--muted); --g-blur-o: 0; --g-line: transparent; }
+.row.danger-row { --g-back: var(--danger); --g-front: color-mix(in srgb, var(--danger) 45%, var(--surface)); --g-thin: var(--danger); }
+.row.on .sw { background: var(--accent); }
+@media (min-width: 1000px) { .sheet { border-radius: 22px; } }
