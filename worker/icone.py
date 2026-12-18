@@ -10,9 +10,9 @@ from PIL import Image, ImageDraw, ImageFilter
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICO_PATH = os.path.join(HERE, 'zima.ico')
 
-# estilo vidro (igual ao app): forma sólida atrás, vidro fosco na frente com a forma desfocada por dentro
+# estilo vidro (igual ao app): play duplo de vidro — sólido colorido atrás, vidro fosco na frente
 PURPLE = (139, 92, 246)
-ICON_VERSION = '2-vidro'  # muda quando o desenho do ícone muda (regrava o zima.ico)
+ICON_VERSION = '3-play-vidro'  # muda quando o desenho do ícone muda (regrava o zima.ico)
 STATE_COLORS = {'working': (34, 197, 94), 'paused': (148, 156, 175), 'offline': (239, 68, 68), 'idle': (59, 130, 246)}
 
 
@@ -22,6 +22,45 @@ def _rgb(c):
 
 def _mix(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _diag_grad(S, c1, c2, a1=255, a2=255):
+    """Gradiente diagonal suave (0,0) -> (1,1) no tamanho S×S usando upscaling bilinear."""
+    g = Image.new('RGBA', (2, 2))
+    mid = _mix(c1, c2, 0.5)
+    am = int((a1 + a2) / 2)
+    g.putdata([c1 + (a1,), mid + (am,), mid + (am,), c2 + (a2,)])
+    return g.resize((S, S), Image.BILINEAR)
+
+
+def _rounded_tri_pts(p0, p1, p2, r, steps=14):
+    """Polígono suave de um triângulo com cantos arredondados (raio r nos vértices)."""
+    verts = [p0, p1, p2]
+    out = []
+    for i in range(3):
+        a = verts[(i - 1) % 3]
+        b = verts[i]
+        c = verts[(i + 1) % 3]
+        v1 = (a[0] - b[0], a[1] - b[1])
+        v2 = (c[0] - b[0], c[1] - b[1])
+        l1 = math.hypot(*v1) or 1.0
+        l2 = math.hypot(*v2) or 1.0
+        u1 = (v1[0] / l1, v1[1] / l1)
+        u2 = (v2[0] / l2, v2[1] / l2)
+        dot = max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1]))
+        ang = math.acos(dot)
+        dist = r / math.tan(ang / 2.0) if ang > 1e-4 else r
+        dist = min(dist, l1 * 0.42, l2 * 0.42)
+        t1 = (b[0] + u1[0] * dist, b[1] + u1[1] * dist)
+        t2 = (b[0] + u2[0] * dist, b[1] + u2[1] * dist)
+        # curva quadrática de Bézier entre t1 -> b -> t2
+        for s in range(steps + 1):
+            t = s / steps
+            mt = 1.0 - t
+            x = mt * mt * t1[0] + 2 * mt * t * b[0] + t * t * t2[0]
+            y = mt * mt * t1[1] + 2 * mt * t * b[1] + t * t * t2[1]
+            out.append((x, y))
+    return out
 
 
 def _glass(S, front_box, radius, accent, under, blob, line_a=90, front_a=40):
@@ -44,26 +83,68 @@ def _glass(S, front_box, radius, accent, under, blob, line_a=90, front_a=40):
     return img
 
 
-def make_icon(size=256, state=None, accent=PURPLE):
-    """Ícone principal: play de vidro sobre preto (mesmo desenho do app).
+def make_icon(size=256, state=None, accent=PURPLE, square=False, scale=1.0):
+    """Ícone principal: Play Duplo de Vidro (sólido colorido atrás + vidro fosco na frente).
     state (bandeja): bolinha no canto — verde trabalhando, cinza pausado, vermelho sem conexão."""
     S = max(size, 16) * 4  # desenha grande e reduz (bordas lisas)
-    k = S / 512
-    tile = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(tile).rounded_rectangle([0, 0, S - 1, S - 1], radius=int(114 * k), fill=(0, 0, 0, 255))
-    small = size < 32  # nos tamanhos pequenos, tudo um pouco maior para não sumir
-    fb = [84 * k, 140 * k, 374 * k, 430 * k] if not small else [56 * k, 132 * k, 396 * k, 472 * k]
-    tile.alpha_composite(_glass(S, fb, int(80 * k), accent, (0, 0, 0), (340 * k, 170 * k, 110 * k),
-                                line_a=int(255 * .35), front_a=int(255 * .16)))
-    d = ImageDraw.Draw(tile)
-    z = 1.0 if not small else 1.3
-    cx, cy = (fb[0] + fb[2]) / 2 - 3 * k * z, (fb[1] + fb[3]) / 2
-    pts = [(cx + (x - 226) * k * z, cy + (y - 285) * k * z) for (x, y) in ((184, 235), (184, 335), (269, 285))]
-    d.polygon(pts, fill=(255, 255, 255, 255))
-    d.line(pts + [pts[0]], fill=(255, 255, 255, 255), width=int(14 * k * z), joint='curve')
-    for (px, py) in pts:
-        rr = 7 * k * z; d.ellipse([px - rr, py - rr, px + rr, py + rr], fill=(255, 255, 255, 255))
+    k = S / 512.0
+    acc = _rgb(accent)
+    hi = _mix(acc, (255, 255, 255), 0.42)
+    lo = _mix(acc, (12, 8, 36), 0.28)
+    deep = _mix((5, 5, 8), acc, 0.14)
+
+    # fundo degradê escuro profundo com cantos arredondados (ou quadrado cheio para maskable/iOS)
+    bg_grad = _diag_grad(S, deep, (5, 5, 8))
+    if square:
+        tile = bg_grad
+    else:
+        tile = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+        bg_mask = Image.new('L', (S, S), 0)
+        ImageDraw.Draw(bg_mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=int(114 * k), fill=255)
+        tile.paste(bg_grad, (0, 0), bg_mask)
+        rim = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+        ImageDraw.Draw(rim).rounded_rectangle([6 * k, 6 * k, S - 6 * k, S - 6 * k],
+                                              radius=int(108 * k), outline=(255, 255, 255, 26), width=max(1, int(3 * k)))
+        tile.alpha_composite(rim)
+
+    small = size < 32
+    sc = (1.12 if small else 1.0) * scale
+
+    def xf(pt):
+        return (256 * k + (pt[0] - 256) * k * sc, 256 * k + (pt[1] - 256) * k * sc)
+
+    # triângulos arredondados equivalentes ao icon.svg (trás colorido, frente vidro fosco)
+    back_pts = _rounded_tri_pts(xf((210, 86)), xf((434, 211)), xf((210, 336)), 30 * k * sc)
+    front_pts = _rounded_tri_pts(xf((144, 120)), xf((388, 256)), xf((144, 392)), 33 * k * sc)
+
+    # camada traseira (gradiente vibrante na cor de destaque)
+    back_mask = Image.new('L', (S, S), 0)
+    ImageDraw.Draw(back_mask).polygon(back_pts, fill=255)
+    back_layer = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    back_layer.paste(_diag_grad(S, hi, lo), (0, 0), back_mask)
+    tile.alpha_composite(back_layer)
+
+    # camada frontal (vidro fosco: base escura + traseiro desfocado + véu claro degradê)
+    inner = Image.new('RGBA', (S, S), (13, 13, 20, 255))
+    blur_src = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(blur_src).polygon(back_pts, fill=acc + (255,))
+    inner.alpha_composite(blur_src.filter(ImageFilter.GaussianBlur(20 * k * sc)))
+    inner.alpha_composite(_diag_grad(S, (255, 255, 255), hi, a1=118, a2=76))
+
+    front_mask = Image.new('L', (S, S), 0)
+    ImageDraw.Draw(front_mask).polygon(front_pts, fill=255)
+    front_layer = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    front_layer.paste(inner, (0, 0), front_mask)
+    tile.alpha_composite(front_layer)
+
+    # contorno especular branco nítido ao redor do play de vidro (composto com alpha real)
+    stroke_w = max(2, int((7 if small else 5.5) * k * sc))
+    stroke_ov = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(stroke_ov).line(front_pts + [front_pts[0]], fill=(255, 255, 255, 195), width=stroke_w, joint='curve')
+    tile.alpha_composite(stroke_ov)
+
     if state in STATE_COLORS:
+        d = ImageDraw.Draw(tile)
         r = S * 0.2; x, y = S - r - S * 0.02, S - r - S * 0.02
         d.ellipse([x - r - S * 0.035, y - r - S * 0.035, x + r + S * 0.035, y + r + S * 0.035], fill=(0, 0, 0, 255))
         d.ellipse([x - r, y - r, x + r, y + r], fill=STATE_COLORS[state] + (255,))

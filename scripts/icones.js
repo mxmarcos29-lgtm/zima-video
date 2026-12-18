@@ -125,8 +125,21 @@ function symbol(k, [back, front, extra, thin]) {
     + (extra ? `<g style="fill:var(--g-mark,#fff)">${extra}</g>` : '') + '</symbol>';
 }
 
-// ícone da marca dinâmico (acompanha a cor de destaque Roxo/Azul na sidebar e topbar)
-const BRAND_SYMBOL = `  <symbol id="i-brand" viewBox="0 0 512 512"><rect width="512" height="512" rx="114" fill="#000000"/><circle cx="340" cy="170" r="110" style="fill:var(--accent)"/><g clip-path="url(#gc-brand)"><rect width="512" height="512" fill="#000000"/><circle cx="340" cy="170" r="110" style="fill:var(--accent)" filter="url(#g-brand-blur)"/><rect x="84" y="140" width="290" height="290" rx="80" fill="#ffffff" fill-opacity=".18"/></g><rect x="84" y="140" width="290" height="290" rx="80" fill="none" stroke="#ffffff" stroke-opacity=".42" stroke-width="3.5"/><path d="M184 235v100l85-50z" fill="#ffffff" stroke="#ffffff" stroke-width="14" stroke-linejoin="round"/></symbol>`;
+// ícone da marca dinâmico: Play Duplo de Vidro (acompanha a cor de destaque Roxo/Azul na sidebar e topbar)
+const BRAND_BACK = 'M210 116c0-22 24-36 43-25l160 95c19 11 19 39 0 50l-160 95c-19 11-43-3-43-25z';
+const BRAND_FRONT = 'M144 152c0-24 26-39 47-27l176 104c20 12 20 42 0 54L191 387c-21 12-47-3-47-27z';
+const BRAND_SYMBOL = `  <symbol id="i-brand" viewBox="0 0 512 512">`
+  + `<rect width="512" height="512" rx="114" fill="#050508"/>`
+  + `<rect width="512" height="512" rx="114" style="fill:var(--accent);opacity:.16" mask="url(#gm-brand-bg)"/>`
+  + `<rect x="6" y="6" width="500" height="500" rx="108" fill="none" stroke="#ffffff" stroke-opacity=".1" stroke-width="3"/>`
+  + `<path d="${BRAND_BACK}" style="fill:var(--accent)"/>`
+  + `<path d="${BRAND_BACK}" fill="url(#g-shine)"/>`
+  + `<g clip-path="url(#gc-brand)"><rect width="512" height="512" fill="#0d0d14"/>`
+  + `<path d="${BRAND_BACK}" style="fill:var(--accent)" filter="url(#g-brand-blur)"/>`
+  + `<rect width="512" height="512" style="fill:var(--ring-2);fill-opacity:.28"/>`
+  + `<rect width="512" height="512" fill="url(#g-brand-glass)"/></g>`
+  + `<path d="${BRAND_FRONT}" fill="none" stroke="#ffffff" stroke-opacity=".78" stroke-width="5"/>`
+  + `</symbol>`;
 
 let html = fs.readFileSync(FILE, 'utf8');
 const startRe = /<svg\b[^>]*aria-hidden="true">/;
@@ -137,9 +150,12 @@ const end = html.indexOf('</svg>', start);
 if (end < 0) throw new Error('fechamento do sprite de ícones não encontrado em index.html');
 const defs = `  <defs id="g-defs">`
   + `<filter id="g-blur" x="-35%" y="-35%" width="170%" height="170%"><feGaussianBlur stdDeviation="2.4"/></filter>`
-  + `<filter id="g-brand-blur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="22"/></filter>`
+  + `<filter id="g-brand-blur" x="-35%" y="-35%" width="170%" height="170%"><feGaussianBlur stdDeviation="20"/></filter>`
   + `<linearGradient id="g-shine" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity=".34"/><stop offset="48%" stop-color="#ffffff" stop-opacity=".06"/><stop offset="100%" stop-color="#000000" stop-opacity=".14"/></linearGradient>`
-  + `<clipPath id="gc-brand"><rect x="84" y="140" width="290" height="290" rx="80"/></clipPath>`
+  + `<linearGradient id="g-brand-glass" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity=".44"/><stop offset="60%" stop-color="#ffffff" stop-opacity=".16"/><stop offset="100%" stop-color="#ffffff" stop-opacity=".04"/></linearGradient>`
+  + `<linearGradient id="g-brand-fade" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="1"/><stop offset="85%" stop-color="#ffffff" stop-opacity="0"/></linearGradient>`
+  + `<mask id="gm-brand-bg"><rect width="512" height="512" fill="url(#g-brand-fade)"/></mask>`
+  + `<clipPath id="gc-brand"><path d="${BRAND_FRONT}"/></clipPath>`
   + Object.entries(D).map(([k, v]) => `<clipPath id="gc-${k}">${v[1]}</clipPath>`).join('') + '</defs>\n';
 const head = '<svg class="svg-sprite" width="0" height="0" aria-hidden="true">\n';
 html = html.slice(0, start) + head + defs + BRAND_SYMBOL + '\n' + Object.entries(D).map(([k, v]) => symbol(k, v)).join('\n') + '\n' + html.slice(end);
