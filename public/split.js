@@ -87,9 +87,11 @@ const Split = (() => {
   let tiles = []; let focus = null; let open = false;
 
   function layout() {
-    grid.dataset.n = String(Math.max(1, tiles.length + (tiles.length < MAX ? 1 : 0)));
+    // a grade tem só os vídeos: 2 vídeos = metade/metade (o "adicionar" fica na barra de cima, fora da grade)
+    grid.dataset.n = String(Math.max(1, tiles.length));
     grid.classList.toggle('full', tiles.length >= MAX);
-    $('#split-add').classList.toggle('hidden', tiles.length >= MAX);
+    $('#split-add').classList.toggle('hidden', tiles.length > 0);
+    $('#split-add-btn').classList.toggle('hidden', !tiles.length || tiles.length >= MAX);
     $('#split-count').textContent = `${tiles.length} de ${MAX}`;
   }
 
@@ -249,6 +251,7 @@ const Split = (() => {
     else { lastTap = now; lastTile = tile; }
   });
   $('#split-add').onclick = (e) => { e.stopPropagation(); picker(); };
+  $('#split-add-btn').onclick = (e) => { e.stopPropagation(); picker(); };
   $('#split-close').onclick = () => close();
   $('#split-playall').onclick = () => {
     const anyPlaying = tiles.some((t) => !t.v.paused);

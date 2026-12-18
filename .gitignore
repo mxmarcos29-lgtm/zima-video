@@ -6,3 +6,4 @@ worker/config.json
 worker/__pycache__/
 worker/historico.json
 worker/zima.ico
+worker/zima.ico.versao

@@ -642,14 +642,14 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .split-title span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
 .split-grid { flex: 1; min-height: 0; display: grid; gap: 4px; padding: 4px; grid-template-columns: 1fr; grid-auto-rows: 1fr; }
 .split-grid[data-n="2"] { grid-template-columns: 1fr 1fr; }
-.split-grid[data-n="3"], .split-grid[data-n="4"], .split-grid[data-n="5"] { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.split-grid[data-n="3"], .split-grid[data-n="4"] { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.split-grid[data-n="3"] > .s-tile:first-of-type { grid-column: span 2; } /* 3 vídeos: um largo em cima, dois embaixo (sem buraco) */
 @media (orientation: portrait) {
-  /* em pé: vídeos empilhados; o "+" vira uma faixa fina */
+  /* em pé: vídeos empilhados */
   .split-grid, .split-grid[data-n] { display: flex; flex-direction: column; }
   .split-grid > .s-tile { flex: 1 1 0; }
-  .split-grid > .split-add { flex: 0 0 52px; flex-direction: row; }
-  .split-grid > .split-add svg { width: 26px; height: 26px; }
-  .split-grid:not(:has(.s-tile)) > .split-add { flex: 1 1 0; }
+  .split-grid > .split-add { flex: 1 1 0; }
+  #split-add-btn span { display: none; }
 }
 .split-hint { color: var(--muted); font-size: 12px; text-align: center; padding: 4px 8px calc(6px + var(--safe-b)); background: var(--bg); }
 .s-tile { position: relative; background: #000; border-radius: 8px; overflow: hidden; outline: 2px solid transparent; outline-offset: -2px; min-height: 0; }

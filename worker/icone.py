@@ -5,77 +5,80 @@
 import math
 import os
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICO_PATH = os.path.join(HERE, 'zima.ico')
 
-# degradê do ícone: anil → roxo → rosa
-GRAD = [(0.0, (79, 107, 255)), (0.5, (146, 84, 255)), (1.0, (255, 92, 150))]
+# estilo vidro (igual ao app): forma sólida atrás, vidro fosco na frente com a forma desfocada por dentro
+PURPLE = (139, 92, 246)
+ICON_VERSION = '2-vidro'  # muda quando o desenho do ícone muda (regrava o zima.ico)
 STATE_COLORS = {'working': (34, 197, 94), 'paused': (148, 156, 175), 'offline': (239, 68, 68), 'idle': (59, 130, 246)}
 
 
-def _lerp(stops, t):
-    for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
-        if t <= t1:
-            k = (t - t0) / max(1e-6, t1 - t0)
-            return tuple(int(c0[i] + (c1[i] - c0[i]) * k) for i in range(3))
-    return stops[-1][1]
+def _rgb(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) if isinstance(c, str) else tuple(c[:3])
 
 
-def _gradient(s):
-    """Degradê na diagonal (canto de cima à esquerda → canto de baixo à direita)."""
-    small = 64
-    g = Image.new('RGB', (small, small))
-    px = g.load()
-    for y in range(small):
-        for x in range(small):
-            px[x, y] = _lerp(GRAD, (x + y) / (2 * (small - 1)))
-    return g.resize((s, s), Image.BILINEAR)
+def _mix(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def make_icon(size=256, state=None):
-    """Ícone principal: quadrado arredondado colorido, botão de play e cantos de 'leitura de rosto'.
+def _glass(S, front_box, radius, accent, under, blob, line_a=90, front_a=40):
+    """Composição de vidro num quadro S×S transparente.
+    blob = (cx, cy, r) do círculo de trás; under = cor do fundo onde o ícone fica (vista através do vidro)."""
+    accent = _rgb(accent); under = _rgb(under)
+    img = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    cx, cy, r = blob
+    back = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(back).ellipse([cx - r, cy - r, cx + r, cy + r], fill=accent + (255,))
+    img.alpha_composite(back)
+    # dentro do vidro: fundo + forma desfocada + véu claro
+    inner = Image.new('RGBA', (S, S), under + (255,))
+    inner.alpha_composite(back.filter(ImageFilter.GaussianBlur(S * 0.045)))
+    inner.alpha_composite(Image.new('RGBA', (S, S), (255, 255, 255, front_a)))
+    mask = Image.new('L', (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(front_box, radius=radius, fill=255)
+    img.paste(inner, (0, 0), mask)
+    ImageDraw.Draw(img).rounded_rectangle(front_box, radius=radius, outline=(255, 255, 255, line_a), width=max(1, int(S * 0.008)))
+    return img
+
+
+def make_icon(size=256, state=None, accent=PURPLE):
+    """Ícone principal: play de vidro sobre preto (mesmo desenho do app).
     state (bandeja): bolinha no canto — verde trabalhando, cinza pausado, vermelho sem conexão."""
     S = max(size, 16) * 4  # desenha grande e reduz (bordas lisas)
-    img = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    mask = Image.new('L', (S, S), 0)
-    m = int(S * 0.04)
-    ImageDraw.Draw(mask).rounded_rectangle([m, m, S - m - 1, S - m - 1], radius=int(S * 0.24), fill=255)
-    img.paste(_gradient(S), (0, 0), mask)
-    d = ImageDraw.Draw(img)
-    # brilho suave em cima
-    hl = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(hl).ellipse([-S * 0.3, -S * 0.75, S * 1.3, S * 0.45], fill=(255, 255, 255, 34))
-    img = Image.alpha_composite(img, Image.composite(hl, Image.new('RGBA', (S, S), (0, 0, 0, 0)), mask))
-    d = ImageDraw.Draw(img)
-    white = (255, 255, 255, 255)
-    # cantos de "enquadrar o rosto" (somem nos tamanhos pequenos para não virar borrão)
-    if size >= 32:
-        a, b = S * 0.22, S * 0.78; L = S * 0.13; w = max(2, int(S * 0.045))
-        for (x, y, dx, dy) in ((a, a, 1, 1), (b, a, -1, 1), (a, b, 1, -1), (b, b, -1, -1)):
-            d.line([(x, y + dy * L), (x, y), (x + dx * L, y)], fill=(255, 255, 255, 215), width=w, joint='curve')
-            r = w / 2
-            for (px, py) in ((x, y + dy * L), (x + dx * L, y), (x, y)):
-                d.ellipse([px - r, py - r, px + r, py + r], fill=(255, 255, 255, 215))
-    # play arredondado
-    cx, cy = S * 0.525, S * 0.5; R = S * (0.2 if size >= 32 else 0.27)
-    pts = [(cx + R * math.cos(math.radians(a)), cy + R * math.sin(math.radians(a))) for a in (0, 120, 240)]
-    d.polygon(pts, fill=white)
-    rr = R * 0.18
+    k = S / 512
+    tile = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(tile).rounded_rectangle([0, 0, S - 1, S - 1], radius=int(114 * k), fill=(0, 0, 0, 255))
+    small = size < 32  # nos tamanhos pequenos, tudo um pouco maior para não sumir
+    fb = [84 * k, 140 * k, 374 * k, 430 * k] if not small else [56 * k, 132 * k, 396 * k, 472 * k]
+    tile.alpha_composite(_glass(S, fb, int(80 * k), accent, (0, 0, 0), (340 * k, 170 * k, 110 * k),
+                                line_a=int(255 * .35), front_a=int(255 * .16)))
+    d = ImageDraw.Draw(tile)
+    z = 1.0 if not small else 1.3
+    cx, cy = (fb[0] + fb[2]) / 2 - 3 * k * z, (fb[1] + fb[3]) / 2
+    pts = [(cx + (x - 226) * k * z, cy + (y - 285) * k * z) for (x, y) in ((184, 235), (184, 335), (269, 285))]
+    d.polygon(pts, fill=(255, 255, 255, 255))
+    d.line(pts + [pts[0]], fill=(255, 255, 255, 255), width=int(14 * k * z), joint='curve')
     for (px, py) in pts:
-        d.ellipse([px - rr, py - rr, px + rr, py + rr], fill=white)
-    d.line(pts + [pts[0]], fill=white, width=int(rr * 2), joint='curve')
+        rr = 7 * k * z; d.ellipse([px - rr, py - rr, px + rr, py + rr], fill=(255, 255, 255, 255))
     if state in STATE_COLORS:
         r = S * 0.2; x, y = S - r - S * 0.02, S - r - S * 0.02
-        d.ellipse([x - r - S * 0.035, y - r - S * 0.035, x + r + S * 0.035, y + r + S * 0.035], fill=(20, 22, 30, 255))
+        d.ellipse([x - r - S * 0.035, y - r - S * 0.035, x + r + S * 0.035, y + r + S * 0.035], fill=(0, 0, 0, 255))
         d.ellipse([x - r, y - r, x + r, y + r], fill=STATE_COLORS[state] + (255,))
-    return img.resize((size, size), Image.LANCZOS)
+    return tile.resize((size, size), Image.LANCZOS)
 
 
 def ensure_ico(path=ICO_PATH, force=False):
     """Grava o .ico com vários tamanhos (o Windows escolhe o melhor para cada lugar)."""
-    if os.path.exists(path) and not force:
+    stamp = path + '.versao'
+    try:
+        with open(stamp, encoding='utf-8') as f:
+            same = f.read().strip() == ICON_VERSION
+    except OSError:
+        same = False
+    if os.path.exists(path) and same and not force:
         return path
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     imgs = [make_icon(s) for s in sizes]
@@ -83,6 +86,11 @@ def ensure_ico(path=ICO_PATH, force=False):
         imgs[-1].save(path, format='ICO', sizes=[(s, s) for s in sizes], append_images=imgs[:-1])
     except TypeError:  # Pillow antigo
         imgs[-1].save(path, format='ICO', sizes=[(s, s) for s in sizes])
+    try:
+        with open(stamp, 'w', encoding='utf-8') as f:
+            f.write(ICON_VERSION)
+    except OSError:
+        pass
     return path
 
 
@@ -181,13 +189,18 @@ def glyph(name, color=(255, 255, 255), size=48):
     return img.resize((size, size), Image.LANCZOS)
 
 
-def badge(name, color, size=80):
-    """Círculo colorido com o ícone branco no meio."""
+def badge(name, color, size=80, under=(17, 17, 22), dark=True):
+    """Ícone de vidro: círculo na cor de destaque atrás, quadrado de vidro fosco na frente e o desenho por cima.
+    under = cor do cartão onde ele fica (aparece através do vidro)."""
     S = size * 4
-    img = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(img).ellipse([0, 0, S - 1, S - 1], fill=tuple(color) + (255,))
-    g = glyph(name, (255, 255, 255), int(S * 0.5))
-    img.alpha_composite(g, (S // 4, S // 4))
+    fb = [S * 0.06, S * 0.2, S * 0.8, S * 0.94]
+    acc = _rgb(color)
+    tint = _mix(_rgb(under), acc, .32 if dark else .3)  # o vidro puxa um pouco para a cor de destaque, como no app
+    img = _glass(S, fb, int(S * 0.22), acc, tint, (S * 0.68, S * 0.31, S * 0.25),
+                 line_a=64 if dark else 235, front_a=22 if dark else 120)
+    gs = 0.5 if size <= 24 else 0.42  # nos tamanhos pequenos o desenho ocupa mais do vidro
+    g = glyph(name, (255, 255, 255) if dark else _mix(acc, (30, 20, 70), .45), int(S * gs))
+    img.alpha_composite(g, (int((fb[0] + fb[2]) / 2 - S * gs / 2), int((fb[1] + fb[3]) / 2 - S * gs / 2)))
     return img.resize((size, size), Image.LANCZOS)
 
 

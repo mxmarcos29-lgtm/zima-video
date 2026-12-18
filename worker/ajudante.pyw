@@ -107,18 +107,17 @@ DEFAULTS = {
 }
 
 # ---------------------------------------------------------------- cores (claro, escuro)
-ACCENTS = {
-    'Roxo': ('#7c5cff', '#6846f0'), 'Azul': ('#3b82f6', '#2a6de0'), 'Ciano': ('#06b6d4', '#0596b0'),
-    'Verde': ('#10b981', '#0b9a6c'), 'Laranja': ('#f97316', '#dd620c'), 'Rosa': ('#ec4899', '#d13a85'),
-    'Vermelho': ('#ef4444', '#d33434'),
+ACCENTS = {  # as mesmas duas cores do app (o resto das cores antigas volta para o roxo)
+    'Roxo': ('#8b5cf6', '#7c3aed'), 'Azul': ('#4c6fff', '#1f4dff'),
 }
-BG = ('#f2f3f8', '#0e1016')
-SIDE = ('#ffffff', '#141720')
-CARD = ('#ffffff', '#191c27')
-CARD2 = ('#eceef5', '#232737')
-BORDER = ('#e2e5ee', '#262a3a')
-TEXT = ('#151923', '#e9ebf3')
-MUTED = ('#6b7280', '#8c93a8')
+# visual vidro do app: escuro quase todo preto, claro azulado
+BG = ('#f3f5fb', '#000000')
+SIDE = ('#ffffff', '#0b0b0f')
+CARD = ('#ffffff', '#111116')
+CARD2 = ('#eceff6', '#1b1b22')
+BORDER = ('#e2e6f0', '#24242d')
+TEXT = ('#12131a', '#f2f2f7')
+MUTED = ('#6b7080', '#8d8d9c')
 GREEN, BLUE, RED, AMBER, GRAY, PINK, VIOLET, TEAL = '#22c55e', '#3b82f6', '#ef4444', '#f59e0b', '#8c93a8', '#ec4899', '#8b5cf6', '#14b8a6'
 STATE_STYLE = {
     'starting': ('Iniciando…', GRAY, 'idle'), 'working': ('Analisando rostos', GREEN, 'working'),
@@ -382,7 +381,7 @@ class App:
         return cache[key]
 
     def card(self, parent, **kw):
-        return ctk.CTkFrame(parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=BORDER, **kw)
+        return ctk.CTkFrame(parent, fg_color=CARD, corner_radius=20, border_width=1, border_color=BORDER, **kw)
 
     def label(self, parent, text='', size=13, weight='normal', color=TEXT, **kw):
         return ctk.CTkLabel(parent, text=text, font=self.font(size, weight), text_color=color, anchor='w', justify='left', **kw)
@@ -405,13 +404,13 @@ class App:
     def option(self, parent, values, command, width=110):
         return ctk.CTkOptionMenu(parent, values=values, command=lambda v: command(), width=width, height=32, font=self.font(12),
                                  fg_color=CARD2, button_color=CARD2, button_hover_color=BORDER, text_color=TEXT,
-                                 dropdown_font=self.font(12), corner_radius=8)
+                                 dropdown_font=self.font(12), corner_radius=10)
 
     def button(self, parent, text, command, primary=False, icon=None, **kw):
         if primary:
-            return ctk.CTkButton(parent, text=text, command=command, font=self.font(13, 'bold'), height=36, corner_radius=10,
+            return ctk.CTkButton(parent, text=text, command=command, font=self.font(13, 'bold'), height=36, corner_radius=12,
                                  fg_color=self.ac, hover_color=self.ac[1], text_color='#ffffff', image=self.img(icon, '#ffffff', 16) if icon else None, **kw)
-        return ctk.CTkButton(parent, text=text, command=command, font=self.font(13), height=36, corner_radius=10,
+        return ctk.CTkButton(parent, text=text, command=command, font=self.font(13), height=36, corner_radius=12,
                              fg_color=CARD2, hover_color=BORDER, text_color=TEXT, image=self.img(icon, None, 16) if icon else None, **kw)
 
     def section(self, parent, title, icon, color):
@@ -428,11 +427,21 @@ class App:
             im = make(); cache[key] = ctk.CTkImage(im, im, size=(size, size))
         return cache[key]
 
-    def badge(self, parent, icon, color, size=40):
-        """Círculo colorido com um ícone branco."""
-        rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
-        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent',
-                            image=self._pil(('badge', icon, color, size), lambda: icone.badge(icon, rgb, size * 2), size))
+    def gimg(self, icon, size=40, under=CARD):
+        """Ícone de vidro (igual ao app): círculo na cor de destaque atrás e vidro fosco na frente, um para cada tema."""
+        acc = self.ac[0]
+        key = ('glass', icon, acc, size, under)
+        cache = self.__dict__.setdefault('_imgs', {})
+        if key not in cache:
+            rgb = lambda c: tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))  # noqa: E731
+            lt = icone.badge(icon, rgb(acc), size * 2, rgb(under[0]), dark=False)
+            dk = icone.badge(icon, rgb(acc), size * 2, rgb(under[1]), dark=True)
+            cache[key] = ctk.CTkImage(lt, dk, size=(size, size))
+        return cache[key]
+
+    def badge(self, parent, icon, color=None, size=40):
+        """Ícone de vidro num rótulo (a cor de destaque vale para todos, como no app)."""
+        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent', image=self.gimg(icon, size))
 
     def dot_img(self, color, size=12):
         rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
@@ -456,7 +465,7 @@ class App:
         sb = ctk.CTkFrame(self.shell, fg_color=SIDE, corner_radius=0, width=230, border_width=0)
         sb.grid(row=0, column=0, sticky='nsw'); sb.grid_propagate(False); sb.pack_propagate(False)
         logo = ctk.CTkFrame(sb, fg_color='transparent'); logo.pack(fill='x', padx=18, pady=(20, 18))
-        im = icone.make_icon(96)
+        im = icone.make_icon(96, accent=tuple(int(self.ac[0][i:i + 2], 16) for i in (1, 3, 5)))
         ctk.CTkLabel(logo, text='', image=ctk.CTkImage(im, im, size=(42, 42))).pack(side='left')
         t = ctk.CTkFrame(logo, fg_color='transparent'); t.pack(side='left', padx=(10, 0))
         self.label(t, 'Zima Video', 17, 'bold').pack(anchor='w')
@@ -464,8 +473,8 @@ class App:
         self.nav = {}
         for key, text, icon in (('painel', 'Painel', 'home'), ('historico', 'Histórico', 'history'), ('atividade', 'Atividade', 'log'),
                                 ('config', 'Configurações', 'settings'), ('aparencia', 'Aparência', 'palette')):
-            b = ctk.CTkButton(sb, text='  ' + text, anchor='w', height=42, corner_radius=10, font=self.font(14),
-                              fg_color='transparent', hover_color=CARD2, text_color=TEXT, image=self.img(icon, None, 20),
+            b = ctk.CTkButton(sb, text='  ' + text, anchor='w', height=44, corner_radius=14, font=self.font(14),
+                              fg_color='transparent', hover_color=CARD2, text_color=TEXT, image=self.gimg(icon, 24, SIDE),
                               command=lambda k=key: self.show_page(k))
             b.pack(fill='x', padx=12, pady=2)
             self.nav[key] = b
@@ -490,8 +499,8 @@ class App:
         for k, b in self.nav.items():
             on = k == key
             b.configure(fg_color=CARD2 if on else 'transparent', text_color=self.ac if on else TEXT, font=self.font(14, 'bold' if on else 'normal'),
-                        image=self.img(b._zv_icon if hasattr(b, '_zv_icon') else {'painel': 'home', 'historico': 'history', 'atividade': 'log',
-                                                                                 'config': 'settings', 'aparencia': 'palette'}[k], self.ac[0] if on else None, 20))
+                        image=self.gimg({'painel': 'home', 'historico': 'history', 'atividade': 'log',
+                                         'config': 'settings', 'aparencia': 'palette'}[k], 24, SIDE))
 
     def page_frame(self, title, subtitle=''):
         page = ctk.CTkScrollableFrame(self.content, fg_color='transparent', corner_radius=0,
@@ -529,8 +538,8 @@ class App:
         h = ctk.CTkFrame(lib, fg_color='transparent'); h.pack(fill='x', padx=18, pady=(16, 8))
         self.badge(h, 'server', TEAL, 30).pack(side='left', padx=(0, 10))
         self.label(h, 'Biblioteca no NAS', 15, 'bold').pack(side='left')
-        self.lib_pct = self.label(h, '', 15, 'bold', color=TEAL); self.lib_pct.pack(side='right')
-        self.lib_bar = self.bar(lib, TEAL, 14); self.lib_bar.pack(fill='x', padx=18)
+        self.lib_pct = self.label(h, '', 15, 'bold', color=self.ac); self.lib_pct.pack(side='right')
+        self.lib_bar = self.bar(lib, None, 14); self.lib_bar.pack(fill='x', padx=18)
         self.lib_txt = self.label(lib, 'Esperando o NAS…', 12, color=MUTED); self.lib_txt.pack(fill='x', padx=18, pady=(8, 16))
 
         # rostos e compressão lado a lado
@@ -545,7 +554,7 @@ class App:
             st = ctk.CTkLabel(h, text='', font=self.font(11, 'bold'), corner_radius=10, height=22, text_color='#ffffff', fg_color=GRAY)
             st.pack(side='right')
             name = self.label(frame, '', 13, 'bold', wraplength=360); name.pack(fill='x', padx=18)
-            b = self.bar(frame, color, 10); b.pack(fill='x', padx=18, pady=(8, 6))
+            b = self.bar(frame, None, 10); b.pack(fill='x', padx=18, pady=(8, 6))
             info = self.label(frame, '', 12, color=MUTED, wraplength=360); info.pack(fill='x', padx=18, pady=(0, 16))
             setattr(self, f'{key}_state', st); setattr(self, f'{key}_name', name); setattr(self, f'{key}_bar', b); setattr(self, f'{key}_info', info)
 
@@ -594,7 +603,7 @@ class App:
         self.hseg = self.seg(tools, ['Tudo', 'Rostos', 'Compressão', 'Erros'], self.on_hist_filter); self.hseg.pack(side='left')
         self.hseg.set(self.hist_filter)
         self.button(tools, 'Limpar', self.clear_history, width=90).pack(side='right')
-        self.hsearch = ctk.CTkEntry(tools, placeholder_text='Buscar vídeo…', width=220, height=32, corner_radius=8, fg_color=CARD2,
+        self.hsearch = ctk.CTkEntry(tools, placeholder_text='Buscar vídeo…', width=220, height=32, corner_radius=10, fg_color=CARD2,
                                     border_color=BORDER, text_color=TEXT, font=self.font(12))
         self.hsearch.pack(side='right', padx=8)
         self.hsearch.bind('<KeyRelease>', lambda e: self.draw_history())
@@ -1316,10 +1325,10 @@ class App:
         self.label(tt, 'Conectar ao Zima Video', 18, 'bold').pack(anchor='w')
         self.label(tt, 'No app: menu ⋮ → Reconhecimento facial → “Conectar ajudante”\nmostra o endereço e gera o código.', 12, color=MUTED).pack(anchor='w')
         self.label(f, 'Endereço', 12, 'bold').pack(fill='x')
-        e1 = ctk.CTkEntry(f, width=380, height=36, corner_radius=8, fg_color=CARD2, border_color=BORDER, text_color=TEXT, font=self.font(13))
+        e1 = ctk.CTkEntry(f, width=380, height=36, corner_radius=10, fg_color=CARD2, border_color=BORDER, text_color=TEXT, font=self.font(13))
         e1.pack(fill='x', pady=(2, 10)); e1.insert(0, self.cfg.get('server', 'http://'))
         self.label(f, 'Código', 12, 'bold').pack(fill='x')
-        e2 = ctk.CTkEntry(f, width=380, height=36, corner_radius=8, fg_color=CARD2, border_color=BORDER, text_color=TEXT, font=self.font(13), show='•')
+        e2 = ctk.CTkEntry(f, width=380, height=36, corner_radius=10, fg_color=CARD2, border_color=BORDER, text_color=TEXT, font=self.font(13), show='•')
         e2.pack(fill='x', pady=(2, 6)); e2.insert(0, self.cfg.get('token', ''))
         msg = self.label(f, '', 12, color=RED, wraplength=380); msg.pack(fill='x', pady=(4, 0))
 
