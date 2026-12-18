@@ -86,6 +86,19 @@ const Split = (() => {
   const root = $('#split'); const grid = $('#split-grid');
   let tiles = []; let focus = null; let open = false;
 
+  function syncPlayAll() {
+    const anyPlaying = tiles.some((t) => !t.v.paused);
+    $('#split-playall').innerHTML = `${icon(anyPlaying ? 'pause' : 'play')}<span>${anyPlaying ? 'Pausar todos' : 'Reproduzir todos'}</span>`;
+  }
+
+  function setSolo(tileEl) {
+    const turningOn = tileEl && !tileEl.classList.contains('solo');
+    for (const x of tiles) x.el.classList.toggle('solo', Boolean(turningOn && x.el === tileEl));
+    grid.classList.toggle('has-solo', Boolean(turningOn));
+    const btn = $('#split-unsolo');
+    if (btn) btn.classList.toggle('hidden', !turningOn);
+  }
+
   function layout() {
     // a grade tem só os vídeos: 2 vídeos = metade/metade (o "adicionar" fica na barra de cima, fora da grade)
     grid.dataset.n = String(Math.max(1, tiles.length));
@@ -93,6 +106,7 @@ const Split = (() => {
     $('#split-add').classList.toggle('hidden', tiles.length > 0);
     $('#split-add-btn').classList.toggle('hidden', !tiles.length || tiles.length >= MAX);
     $('#split-count').textContent = `${tiles.length} de ${MAX}`;
+    syncPlayAll();
   }
 
   function setFocus(t) {
@@ -127,8 +141,8 @@ const Split = (() => {
     v.addEventListener('waiting', () => spin.classList.remove('hidden'));
     v.addEventListener('playing', () => spin.classList.add('hidden'));
     v.addEventListener('canplay', () => spin.classList.add('hidden'));
-    v.addEventListener('play', () => { $('.s-play', el0).innerHTML = icon('pause'); });
-    v.addEventListener('pause', () => { $('.s-play', el0).innerHTML = icon('play'); });
+    v.addEventListener('play', () => { $('.s-play', el0).innerHTML = icon('pause'); syncPlayAll(); });
+    v.addEventListener('pause', () => { $('.s-play', el0).innerHTML = icon('play'); syncPlayAll(); });
     v.addEventListener('volumechange', () => { $('.s-mute', el0).innerHTML = icon(v.muted ? 'mute' : 'vol'); });
     v.addEventListener('timeupdate', () => {
       const d = t.ctl.duration(); const cur = t.ctl.time();
@@ -154,8 +168,8 @@ const Split = (() => {
     });
     // clique seleciona (som); duplo clique: só este quadro em tela cheia
     el0.addEventListener('click', () => setFocus(t));
-    el0.addEventListener('dblclick', (e) => {
-      if (IS_TOUCH) return; el0.classList.toggle('solo'); grid.classList.toggle('has-solo', el0.classList.contains('solo'));
+    el0.addEventListener('dblclick', () => {
+      if (IS_TOUCH) return; setSolo(el0);
     });
     t.ctl.open(item, start).catch((e) => { spin.classList.add('hidden'); toast(e.message); });
     return t;
@@ -178,7 +192,7 @@ const Split = (() => {
   function remove(t) {
     t.ctl.destroy(); t.el.remove();
     tiles = tiles.filter((x) => x !== t);
-    grid.classList.remove('has-solo');
+    setSolo(null);
     if (!tiles.length) { close(); return; }
     if (focus === t) setFocus(tiles[0]);
     layout();
@@ -202,7 +216,7 @@ const Split = (() => {
     open = false;
     for (const t of tiles) t.ctl.destroy();
     tiles.forEach((t) => t.el.remove()); tiles = []; focus = null;
-    grid.classList.remove('has-solo');
+    setSolo(null);
     root.classList.add('hidden');
     syncBodyLock();
   }
@@ -247,16 +261,18 @@ const Split = (() => {
     if (e.pointerType === 'mouse') return;
     const tile = e.target.closest('.s-tile'); if (!tile || e.target.closest('button, .s-seek')) return;
     const now = Date.now();
-    if (now - lastTap < 300 && lastTile === tile) { tile.classList.toggle('solo'); grid.classList.toggle('has-solo', tile.classList.contains('solo')); lastTap = 0; lastTile = null; }
+    if (now - lastTap < 300 && lastTile === tile) { setSolo(tile); lastTap = 0; lastTile = null; }
     else { lastTap = now; lastTile = tile; }
   });
   $('#split-add').onclick = (e) => { e.stopPropagation(); picker(); };
   $('#split-add-btn').onclick = (e) => { e.stopPropagation(); picker(); };
   $('#split-close').onclick = () => close();
+  const unsoloBtn = $('#split-unsolo');
+  if (unsoloBtn) unsoloBtn.onclick = (e) => { e.stopPropagation(); setSolo(null); };
   $('#split-playall').onclick = () => {
     const anyPlaying = tiles.some((t) => !t.v.paused);
     tiles.forEach((t) => (anyPlaying ? t.v.pause() : t.v.play().catch(() => {})));
-    $('#split-playall').innerHTML = `${icon(anyPlaying ? 'play' : 'pause')}<span>${anyPlaying ? 'Reproduzir todos' : 'Pausar todos'}</span>`;
+    syncPlayAll();
   };
   document.addEventListener('keydown', (e) => {
     if (!open || Sheet.isOpen || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input, textarea, select')) return;
@@ -265,7 +281,7 @@ const Split = (() => {
     else if ((k === ' ' || k === 'k') && focus) (focus.v.paused ? focus.v.play() : focus.v.pause());
     else if ((k === 'ArrowRight' || k === 'l') && focus) focus.ctl.seek(focus.ctl.time() + (k === 'l' ? 10 : 5));
     else if ((k === 'ArrowLeft' || k === 'j') && focus) focus.ctl.seek(focus.ctl.time() - (k === 'j' ? 10 : 5));
-    else if (k === 'Escape') close();
+    else if (k === 'Escape') { if (grid.classList.contains('has-solo')) setSolo(null); else close(); }
     else handled = false;
     if (handled) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);

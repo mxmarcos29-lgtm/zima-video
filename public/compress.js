@@ -310,9 +310,9 @@ const Compress = (() => {
         else if (i.status === 'done') info = `${fmtSize(i.origSize)} → ${fmtSize(i.newSize)} (−${Math.round((1 - i.newSize / i.origSize) * 100)}%)${i.vmaf ? ` · VMAF ${esc(i.vmaf)}` : ''}${i.enc ? ` · ${esc(i.enc)}` : ''}`;
         else if (i.status === 'skipped') info = esc(i.note || 'não ficou menor');
         else if (i.status === 'failed') info = esc(i.error || '');
-        if (['done', 'skipped', 'failed'].includes(i.status) && i.by) info += ` · ${i.by === 'NAS' ? 'no NAS' : `no PC “${esc(i.by)}”`}${i.finished ? ` · ${fmtDate(i.finished)}` : ''}`;
-        else if (i.status === 'cancelled' && i.note) info = esc(i.note);
+        else if (i.status === 'cancelled') info = esc(i.note || 'cancelado');
         else info = `${fmtSize(i.origSize)} → ~${fmtSize(i.est)} · ${i.where === 'pc' ? 'no PC' : i.where === 'nas' ? 'no NAS' : 'PC ou NAS'}`;
+        if (['done', 'skipped', 'failed'].includes(i.status) && i.by) info += ` · ${i.by === 'NAS' ? 'no NAS' : `no PC “${esc(i.by)}”`}${i.finished ? ` · ${fmtDate(i.finished)}` : ''}`;
         row.innerHTML = `<div class="cz-qn"><span>${esc(stripExt(i.name))}</span><b>${esc(label[i.status] || i.status)}</b></div><div class="cz-qm">${esc(fmt)} · ${info}</div>${i.status === 'working' ? `<div class="pp-progress"><div style="width:${pctNum}%"></div></div>` : ''}`;
         if (['queued', 'working'].includes(i.status)) {
           const x = el('button', 'icon-btn cz-x', icon('close')); x.title = 'Cancelar'; x.setAttribute('aria-label', 'Cancelar vídeo');

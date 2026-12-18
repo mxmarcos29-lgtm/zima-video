@@ -103,7 +103,7 @@ function makeTagSystem(cfg) {
   async openView(tag, push = true) {
     if (Search.open) Search.close(true);
     if (push) history.pushState({ tag, kind: cfg.kind }, '', `#${cfg.hash}=` + encodeURIComponent(tag));
-    B.tagView = tag; B.tagSys = this; B.entries = []; B.loadSeq++;
+    B.path = ''; B.tagView = tag; B.tagSys = this; B.entries = []; B.loadSeq++;
     this.viewItems = null;
     this.renderView([], true);
     try {
@@ -116,6 +116,7 @@ function makeTagSystem(cfg) {
   renderView(items = this.viewItems || [], loading = false) {
     const tag = B.tagView;
     $('#btn-up').classList.remove('hidden');
+    $('#btn-view').classList.remove('hidden');
     $('#title').textContent = tag;
     const crumbs = $('#crumbs'); crumbs.innerHTML = '';
     const home = el('button', 'crumb', `${icon('home')}Início`); home.onclick = () => B.load(''); crumbs.appendChild(home);
@@ -147,15 +148,17 @@ function makeTagSystem(cfg) {
     row.classList.toggle('hidden', !!this.folded.home);
     row.classList.toggle('stories', cfg.kind === 'people');
     if (cfg.kind === 'people') {
-      // estilo "stories": foto redonda com anel na cor da pessoa (dourado se favorita), número de vídeos e nome
+      // estilo "stories": foto redonda com anel de destaque, número de itens e nome (segurar/botão direito gerencia)
       for (const t of used) {
         const b = el('button', `story${t.fav ? ' fav' : ''}`);
         b.style.setProperty('--c', t.color || '#888');
         b.title = `${t.name} — ${t.count} ${t.count > 1 ? 'itens' : 'item'}`;
+        b.setAttribute('aria-label', `${t.name}, ${t.count} ${t.count > 1 ? 'itens' : 'item'}${t.fav ? ', favorita' : ''}`);
         b.innerHTML = `<span class="story-ring">${this.dot(t, 'story-av tp-av')}</span>`
-          + `${t.fav ? '<span class="story-star"><svg><use href="#i-star"/></svg></span>' : ''}<span class="story-n">${t.count}</span>`
+          + `${t.fav ? '<span class="story-star" aria-hidden="true"><svg><use href="#i-star"/></svg></span>' : ''}<span class="story-n" aria-hidden="true">${t.count}</span>`
           + `<span class="story-name">${esc(t.name)}</span>`;
         b.onclick = () => this.openView(t.name);
+        bindLongPress(b, () => Admin.need(() => this.manage(t)));
         row.appendChild(b);
       }
       return;
@@ -419,34 +422,88 @@ const Admin = {
   },
 
   // ---------- login (PIN de 4 a 8 números; instalações antigas entram uma última vez com a senha e trocam por PIN)
-  // campo de PIN: só números, teclado numérico no celular, bolinhas grandes
+  // campo de PIN: só números, teclado numérico no celular; quando o tamanho é conhecido, mostra caixas de vidro
   pinField(placeholder, opts = {}) {
     const i = el('input', 'pin-input');
-    i.type = 'password'; i.inputMode = 'numeric'; i.pattern = '[0-9]*'; i.maxLength = 8; i.required = true;
+    i.type = 'password'; i.inputMode = 'numeric'; i.pattern = '[0-9]*'; i.maxLength = opts.len || 8; i.required = true;
     i.autocomplete = opts.autocomplete || 'off'; i.placeholder = placeholder; i.setAttribute('aria-label', placeholder);
     i.addEventListener('input', () => {
-      const v = i.value.replace(/\D/g, '').slice(0, 8); if (v !== i.value) i.value = v;
+      const v = i.value.replace(/\D/g, '').slice(0, opts.len || 8); if (v !== i.value) i.value = v;
+      if (opts.onChange) opts.onChange(v);
       if (opts.len && v.length === opts.len && opts.onFull) opts.onFull();
     });
     return i;
+  },
+  pinShake(node) {
+    if (!node) return;
+    node.classList.remove('pin-shake');
+    void node.offsetWidth;
+    node.classList.add('pin-shake');
+  },
+  pinDigitBox(inp, len) {
+    const wrap = el('div', 'pin-slots-wrap');
+    const slots = el('div', 'pin-slots');
+    slots.setAttribute('aria-hidden', 'true');
+    const cells = [];
+    for (let k = 0; k < len; k++) { const c = el('span', 'pin-slot'); slots.appendChild(c); cells.push(c); }
+    inp.classList.add('pin-hidden-inp');
+    const sync = () => {
+      const v = inp.value; const foc = document.activeElement === inp;
+      cells.forEach((c, idx) => {
+        c.classList.toggle('filled', idx < v.length);
+        c.classList.toggle('cur', foc && idx === Math.min(v.length, len - 1));
+      });
+    };
+    inp.addEventListener('input', sync);
+    inp.addEventListener('focus', sync);
+    inp.addEventListener('blur', sync);
+    wrap.addEventListener('click', () => inp.focus());
+    wrap.append(slots, inp);
+    wrap.sync = sync;
+    sync();
+    return wrap;
+  },
+  pinToggleField(inp) {
+    const wrap = el('div', 'pin-wrap');
+    const btn = el('button', 'icon-btn pin-eye', icon('eye'));
+    btn.type = 'button'; btn.title = 'Mostrar PIN'; btn.setAttribute('aria-label', 'Mostrar PIN');
+    btn.onclick = () => {
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.innerHTML = icon(show ? 'eye-off' : 'eye');
+      btn.title = show ? 'Ocultar PIN' : 'Mostrar PIN';
+      btn.setAttribute('aria-label', btn.title);
+      inp.focus();
+    };
+    wrap.append(inp, btn);
+    return wrap;
   },
   login(then) {
     Sheet.open((b) => {
       Sheet.header(b, 'Modo administrador');
       if (!this.enabled) { this.setup(then); return; }
       const f = el('form', 'login-form pin-form');
-      let inp;
+      let inp; let box = null;
       if (this.pin) {
         // PIN: entra sozinho ao completar os dígitos
         inp = this.pinField('PIN', { autocomplete: 'current-password', len: this.pinLen, onFull: () => f.requestSubmit() });
+        if (this.pinLen && this.pinLen >= 4 && this.pinLen <= 8) {
+          box = this.pinDigitBox(inp, this.pinLen);
+          f.appendChild(box);
+        } else {
+          f.appendChild(inp);
+        }
       } else {
         inp = el('input'); inp.type = 'password'; inp.autocomplete = 'current-password'; inp.placeholder = 'Senha atual'; inp.required = true;
+        f.appendChild(inp);
       }
-      f.append(inp, el('button', 'btn primary', 'Entrar'), el('div', 'login-err'));
+      const btn = el('button', 'btn primary', 'Entrar');
+      f.append(btn, el('div', 'login-err'));
       let busy = false;
       f.onsubmit = async (ev) => {
         ev.preventDefault();
         if (busy) return; busy = true;
+        btn.disabled = true; btn.textContent = 'Verificando…';
         const err = $('.login-err', f); err.textContent = '';
         const val = inp.value;
         try {
@@ -460,24 +517,28 @@ const Admin = {
           }
           Sheet.close(); toast('Modo administrador ativado'); setTimeout(() => this.readonlyWarning(), 3200);
           if (then) whenHistoryIdle(then);
-        } catch (e) { err.textContent = e.message; inp.value = ''; inp.focus(); } finally { busy = false; }
+        } catch (e) {
+          err.textContent = e.message; inp.value = '';
+          if (box) { box.sync(); this.pinShake(box); } else this.pinShake(inp);
+          inp.focus();
+        } finally { busy = false; btn.disabled = false; btn.textContent = 'Entrar'; }
       };
       b.appendChild(f);
       b.appendChild(el('div', 'sheet-note', this.pin
         ? 'Permite criar pastas, renomear, mover, excluir (vai para a lixeira) e editar tags. A sessão dura 30 dias neste aparelho.'
         : 'Entre com a senha antiga uma última vez: em seguida você cria o PIN que vai usar daqui para frente.'));
-      setTimeout(() => inp.focus(), 60);
+      setTimeout(() => { inp.focus(); if (box) box.sync(); }, 60);
     });
   },
   // novo PIN digitado duas vezes; devolve o PIN ou mostra o erro
   newPinFields(f) {
     const a = this.pinField('Novo PIN (4 a 8 números)', { autocomplete: 'new-password' });
     const c = this.pinField('Repita o PIN', { autocomplete: 'new-password' });
-    f.append(a, c);
+    f.append(this.pinToggleField(a), this.pinToggleField(c));
     return () => {
       const err = $('.login-err', f);
-      if (!/^\d{4,8}$/.test(a.value)) { err.textContent = 'O PIN precisa ter de 4 a 8 números'; a.focus(); return null; }
-      if (a.value !== c.value) { err.textContent = 'Os PINs não conferem'; c.value = ''; c.focus(); return null; }
+      if (!/^\d{4,8}$/.test(a.value)) { err.textContent = 'O PIN precisa ter de 4 a 8 números'; this.pinShake(a.parentElement); a.focus(); return null; }
+      if (a.value !== c.value) { err.textContent = 'Os PINs não conferem'; c.value = ''; this.pinShake(c.parentElement); c.focus(); return null; }
       return a.value;
     };
   },
@@ -488,11 +549,15 @@ const Admin = {
       b.appendChild(el('div', 'sheet-note', 'Ainda não existe PIN. Crie um agora (de 4 a 8 números) — ele será pedido para criar pastas, renomear, mover, excluir e editar tags. Depois de criado, só quem souber o PIN pode trocá-lo.'));
       const f = el('form', 'login-form pin-form');
       const get = this.newPinFields(f);
-      f.append(el('button', 'btn primary', 'Criar PIN'), el('div', 'login-err'));
+      const btn = el('button', 'btn primary', 'Criar PIN');
+      f.append(btn, el('div', 'login-err'));
+      let busy = false;
       f.onsubmit = async (ev) => {
         ev.preventDefault();
+        if (busy) return;
         $('.login-err', f).textContent = '';
         const pin = get(); if (!pin) return;
+        busy = true; btn.disabled = true; btn.textContent = 'Salvando…';
         try {
           await apiPost('admin/setup', null, { pin });
           this.enabled = true; this.logged = true; this.pin = true; this.pinLen = pin.length; Sheet.close();
@@ -500,6 +565,7 @@ const Admin = {
           Side.render(); B.render(); this.readonlyWarning();
           if (then) whenHistoryIdle(then);
         } catch (e) { $('.login-err', f).textContent = e.message; }
+        finally { busy = false; btn.disabled = false; btn.textContent = 'Criar PIN'; }
       };
       b.appendChild(f);
       this.readonlyNote(b);
@@ -516,21 +582,27 @@ const Admin = {
       let cur = null;
       if (current == null) {
         cur = fromPassword ? el('input') : this.pinField('PIN atual', { autocomplete: 'current-password' });
-        if (fromPassword) { cur.type = 'password'; cur.autocomplete = 'current-password'; cur.placeholder = 'Senha atual'; cur.required = true; }
-        f.appendChild(cur);
+        if (fromPassword) { cur.type = 'password'; cur.autocomplete = 'current-password'; cur.placeholder = 'Senha atual'; cur.required = true; f.appendChild(cur); }
+        else f.appendChild(this.pinToggleField(cur));
       }
       const get = this.newPinFields(f);
-      f.append(el('button', 'btn primary', fromPassword ? 'Criar PIN' : 'Trocar'), el('div', 'login-err'));
+      const btnLbl = fromPassword ? 'Criar PIN' : 'Trocar';
+      const btn = el('button', 'btn primary', btnLbl);
+      f.append(btn, el('div', 'login-err'));
+      let busy = false;
       f.onsubmit = async (ev) => {
         ev.preventDefault();
+        if (busy) return;
         $('.login-err', f).textContent = '';
         const pin = get(); if (!pin) return;
+        busy = true; btn.disabled = true; btn.textContent = 'Salvando…';
         try {
           await apiPost('admin/pin', null, { current: current != null ? current : cur.value, pin });
           this.pin = true; this.pinLen = pin.length;
           Sheet.close(); toast(fromPassword ? 'PIN criado · use-o daqui para frente' : 'PIN alterado');
           if (then) whenHistoryIdle(then);
-        } catch (e) { $('.login-err', f).textContent = e.message; }
+        } catch (e) { $('.login-err', f).textContent = e.message; if (cur) this.pinShake(cur.parentElement); }
+        finally { busy = false; btn.disabled = false; btn.textContent = btnLbl; }
       };
       b.appendChild(f);
       if (current != null) b.appendChild(el('div', 'sheet-note', 'Você já está no modo administrador. Se preferir, feche e crie o PIN depois pelo menu ⋮ → Trocar senha por PIN.'));

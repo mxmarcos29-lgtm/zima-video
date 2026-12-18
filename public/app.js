@@ -62,15 +62,22 @@ const savePrefs = () => store.set('prefs', prefs);
 const THEMES = {
   dark: { label: 'Escuro', meta: '#000000' },
   light: { label: 'Claro', meta: '#f3f5fb' },
+  system: { label: 'Automático', meta: '#000000' },
 };
 const ACCENTS = {
   purple: { label: 'Roxo', light: ['#7c3aed', '#7c3aed'], dark: ['#8b5cf6', '#a78bfa'], ring: '#c4a8ff' },
   blue: { label: 'Azul', light: ['#1f4dff', '#1f4dff'], dark: ['#4c6fff', '#7b93ff'], ring: '#8fa8ff' },
 };
+const sysLightMQ = matchMedia('(prefers-color-scheme: light)');
+const deskMQ = matchMedia('(min-width: 1000px)');
 if (!THEMES[prefs.theme]) prefs.theme = 'dark'; // temas antigos (Obsidian, OLED) viram o escuro
 if (!ACCENTS[prefs.accent]) prefs.accent = 'purple';
+function resolvedTheme() {
+  if (prefs.theme === 'system') return sysLightMQ.matches ? 'light' : 'dark';
+  return prefs.theme === 'light' ? 'light' : 'dark';
+}
 function applyAppearance() {
-  const th = THEMES[prefs.theme] ? prefs.theme : 'dark';
+  const th = resolvedTheme();
   const ac = ACCENTS[prefs.accent] || ACCENTS.purple;
   const [c, c2] = ac[th];
   document.documentElement.dataset.theme = th;
@@ -84,6 +91,7 @@ function applyAppearance() {
   if (mt) mt.content = THEMES[th].meta;
 }
 applyAppearance();
+if (sysLightMQ.addEventListener) sysLightMQ.addEventListener('change', () => { if (prefs.theme === 'system') applyAppearance(); });
 
 function appearanceMenu(back) {
   Sheet.open((b) => {
@@ -98,8 +106,9 @@ function appearanceMenu(back) {
     b.appendChild(tg);
     b.appendChild(el('div', 'sheet-title', 'Cor de destaque'));
     const ar = el('div', 'accent-row');
+    const curTh = resolvedTheme();
     for (const [k, a] of Object.entries(ACCENTS)) {
-      const sw = el('button', 'accent-sw' + (prefs.accent === k ? ' on' : ''), `<i style="background:${a.light[0]}"></i><span>${esc(a.label)}</span>`);
+      const sw = el('button', 'accent-sw' + (prefs.accent === k ? ' on' : ''), `<i style="background:${a[curTh][0]}"></i><span>${esc(a.label)}</span>`);
       sw.onclick = () => { prefs.accent = k; savePrefs(); applyAppearance(); appearanceMenu(back); };
       ar.appendChild(sw);
     }
@@ -340,7 +349,7 @@ const Side = {
       // pastas uma a uma; vídeos e fotos ficam só na página própria (separados por pessoa)
       box.appendChild(el('div', 'side-h', 'Favoritos'));
       const media = Fav.items.filter(isFavMedia);
-      if (media.length) this.link(box, 'video', `Vídeos favoritos (${media.length})`, B.tagSys === FavView, () => FavView.openView(), true);
+      if (media.length) this.link(box, 'video', `${media.every((e) => e.type === 'video') ? 'Vídeos favoritos' : 'Favoritos'} (${media.length})`, B.tagSys === FavView, () => FavView.openView(), true);
       for (const f of Fav.items.filter((x) => !isFavMedia(x))) {
         this.link(box, typeIcon(f.type), f.name, f.type === 'dir' && f.path === cur, () => { if (Search.open) Search.close(true); openEntry(f); }, true);
       }
@@ -492,7 +501,8 @@ const B = {
   renderChrome() {
     const p = this.path;
     $('#btn-up').classList.toggle('hidden', !p);
-    $('#title').textContent = p ? basename(p) : 'Zima Video';
+    $('#btn-view').classList.remove('hidden');
+    $('#title').textContent = p ? basename(p) : (deskMQ.matches ? 'Início' : 'Zima Video');
     $('#btn-view').innerHTML = icon(prefs.view === 'grid' ? 'list' : 'grid');
     const crumbs = $('#crumbs');
     crumbs.innerHTML = '';
@@ -657,8 +667,9 @@ function favCard(e, list) {
 }
 function favEntry(media) {
   const n = media.length; const vids = media.every((e) => e.type === 'video');
+  const title = vids ? 'Vídeos favoritos' : 'Favoritos';
   const li = el('li', 'item dir fav-entry'); li.tabIndex = 0;
-  li.innerHTML = `<div class="thumb">${icon('star')}</div><div class="item-body"><div class="item-name">Vídeos favoritos</div>`
+  li.innerHTML = `<div class="thumb">${icon('star')}</div><div class="item-body"><div class="item-name">${title}</div>`
     + `<div class="item-meta">${n} ${vids ? (n > 1 ? 'vídeos' : 'vídeo') : (n > 1 ? 'itens' : 'item')} · separados por pessoa</div></div>`
     + `<svg class="fav-entry-go" aria-hidden="true"><use href="#i-right"/></svg>`;
   li.onclick = () => FavView.openView();
@@ -687,20 +698,23 @@ const FavView = {
     if (push) history.pushState({ tag: this.NAME, kind: 'fav' }, '', '#favoritos');
     if (B.ctrl) B.ctrl.abort();
     Tags.filter.clear(); Labels.filter.clear();
-    B.tagView = this.NAME; B.tagSys = this; B.entries = []; B.loadSeq++;
+    B.path = ''; B.tagView = this.NAME; B.tagSys = this; B.entries = []; B.loadSeq++;
     this.renderView();
     scrollTo(0, 0);
     Fav.load().then(() => { if (B.tagSys === this) this.renderView(); });
   },
   renderView() {
+    const media = Fav.items.filter(isFavMedia);
+    const allVideos = !media.length || media.every((e) => e.type === 'video');
+    const title = allVideos ? 'Vídeos favoritos' : 'Favoritos';
     $('#btn-up').classList.remove('hidden');
-    $('#title').textContent = 'Vídeos favoritos';
+    $('#btn-view').classList.add('hidden');
+    $('#title').textContent = title;
     const crumbs = $('#crumbs'); crumbs.innerHTML = '';
     const home = el('button', 'crumb', `${icon('home')}Início`); home.onclick = () => B.load(''); crumbs.appendChild(home);
-    crumbs.appendChild(el('span', 'crumb current', `${icon('star')}Vídeos favoritos`));
+    crumbs.appendChild(el('span', 'crumb current', `${icon('star')}${title}`));
     ['#favorites', '#continue', '#tag-home', '#tag-filter', '#label-home', '#label-filter', '#quickbar', '#vf-bar', '#loading'].forEach((x) => $(x).classList.add('hidden'));
     $('#list').innerHTML = '';
-    const media = Fav.items.filter(isFavMedia);
     const ok = media.filter((e) => !e.missing);
     const miss = media.filter((e) => e.missing);
     $('#fav-page').classList.remove('hidden');
@@ -730,8 +744,8 @@ const FavView = {
     const mu = $('#fav-miss'); mu.innerHTML = '';
     for (const e of miss) mu.appendChild(missingItem(e));
     $('#empty').classList.toggle('hidden', !!media.length);
-    if (!media.length) $('#empty').innerHTML = `${icon('star')}Nenhum vídeo favorito ainda<br><small>Toque na ★ ao lado de um vídeo, ou aperte S no player</small>`;
-    document.title = 'Vídeos favoritos — Zima Video';
+    if (!media.length) $('#empty').innerHTML = `${icon('star')}Nenhum favorito ainda<br><small>Toque na estrela ao lado de um item, ou aperte S no player</small>`;
+    document.title = `${title} — Zima Video`;
     Side.render(); Admin.afterRender();
   },
 };
@@ -758,12 +772,13 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
   const rawName = e.type === 'video' ? stripExt(e.name) : e.name;
   let name = highlight ? highlightTerms(rawName, highlight) : esc(rawName);
   if (Fav.has(e.path) && !isFavMedia(e)) name = `<svg class="fav-star"><use href="#i-star"/></svg>` + name; // vídeos e fotos: a estrela é o botão ao lado
+  const isFav = Fav.has(e.path);
   li._entry = e;
   li.innerHTML = `<span class="sel-box">${icon('check')}</span>${thumb}<div class="item-body"><div class="item-name">${name}</div>` + itemChips(e) +
     (showPath ? `<div class="item-path">&lrm;${esc(dirname(e.path) || 'Início')}&lrm;</div>` : '') +
     `<div class="item-meta">${esc(meta.join(' · '))}</div>` +
     (resumeTxt ? `<div class="item-resume">${esc(resumeTxt)}</div>` : '') +
-    `</div>${isFavMedia(e) ? `<button class="icon-btn item-fav${Fav.has(e.path) ? ' on' : ''}" aria-label="${Fav.has(e.path) ? 'Remover dos favoritos' : 'Favoritar'}" title="${Fav.has(e.path) ? 'Remover dos favoritos' : 'Favoritar'}">★</button>` : ''}`
+    `</div>${isFavMedia(e) ? `<button class="icon-btn item-fav${isFav ? ' on' : ''}" aria-label="${isFav ? 'Remover dos favoritos' : 'Favoritar'}" title="${isFav ? 'Remover dos favoritos' : 'Favoritar'}">${icon(isFav ? 'star' : 'star-o')}</button>` : ''}`
     + `<button class="icon-btn item-more" aria-label="Mais opções"><i class="dots"></i></button>`; // pontos em CSS: um ícone SVG por item deixava a rolagem lenta
   const img = $('img', li);
   if (img) {
@@ -919,8 +934,9 @@ function browserMenu() {
 function toggleView() { prefs.view = prefs.view === 'grid' ? 'list' : 'grid'; savePrefs(); B.renderChrome(); B.render(); }
 
 addEventListener('scroll', () => { if (!Search.open) store.set('scroll:' + B.path, Math.round(scrollY)); }, { passive: true });
-$('#btn-up').onclick = () => B.load(dirname(B.path));
+$('#btn-up').onclick = () => B.load(B.tagView ? '' : dirname(B.path));
 $('#brand').onclick = () => B.load('');
+if (deskMQ.addEventListener) deskMQ.addEventListener('change', () => { if (!B.path && !B.tagView) $('#title').textContent = deskMQ.matches ? 'Início' : 'Zima Video'; });
 $('#btn-view').onclick = toggleView;
 // cor estável: impede o Chromium de mandar o vídeo para o plano de hardware (só promove vídeos 100% opacos e
 // sem efeitos), então ele continua sendo desenhado pelo navegador com a mesma cor da página.
@@ -1262,7 +1278,8 @@ const Morph = {
     stage.style.transformOrigin = '0 0';
     stage.style.transform = `translate(${(to.left - from.left) * p}px, ${(to.top - from.top) * p}px) scale(${sx}, ${sy})`;
     stage.style.borderRadius = `${10 * p}px`;
-    player.style.backgroundColor = `rgba(15,15,16,${(1 - p).toFixed(3)})`;
+    const bgRgb = document.documentElement.dataset.theme === 'light' ? '243,245,251' : '0,0,0';
+    player.style.backgroundColor = `rgba(${bgRgb},${(1 - p).toFixed(3)})`;
     const o = String(Math.max(0, 1 - p * 3.5)); const tr = p ? `translateY(${(p * 120).toFixed(1)}px)` : '';
     for (const part of this.detailParts()) { part.style.opacity = o; part.style.transform = tr; }
   },
@@ -1778,8 +1795,9 @@ const P = {
   updateCC() {
     const has = this.subTracks().length > 0;
     for (const id of ['#btn-cc', '#b-cc']) {
-      $(id).classList.toggle('hidden', !has);
-      $(id).style.color = this.subSel ? 'var(--accent-2)' : '';
+      const btn = $(id);
+      btn.classList.toggle('hidden', !has);
+      btn.classList.toggle('on', !!this.subSel);
     }
   },
   toggleCC() {
@@ -2299,8 +2317,8 @@ function seekTip(clientX) {
   const f = clamp((clientX - r.left) / r.width, 0, 1);
   const t = f * P.duration();
   const tip = $('#seek-tip');
-  const half = (P.fs ? 84 : 64);
-  tip.style.left = clamp(clientX - r.left, half, r.width - half) + 'px';
+  const half = Math.max(tip.offsetWidth / 2, P.fs ? 110 : (IS_TOUCH ? 64 : 88));
+  tip.style.left = clamp(clientX - r.left, half, Math.max(half, r.width - half)) + 'px';
   $('#seek-time').textContent = fmtTime(t);
   setPreview($('#seek-img'), t);
   return f;
@@ -2317,8 +2335,8 @@ function seekAt(clientX) {
   const t = f * P.duration();
   $('#seek-prog').style.width = f * 100 + '%'; $('#seek-knob').style.left = f * 100 + '%';
   const tip = $('#seek-tip');
-  const half = (P.fs ? 84 : 64);
-  tip.style.left = clamp(clientX - r.left, half, r.width - half) + 'px';
+  const half = Math.max(tip.offsetWidth / 2, P.fs ? 110 : (IS_TOUCH ? 64 : 88));
+  tip.style.left = clamp(clientX - r.left, half, Math.max(half, r.width - half)) + 'px';
   $('#seek-time').textContent = fmtTime(t);
   $('#t-cur').textContent = fmtTime(t);
   setPreview($('#seek-img'), t);
@@ -2379,8 +2397,8 @@ seekEl.addEventListener('pointercancel', (e) => seekEnd(e, false));
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (Sheet.isOpen) { e.preventDefault(); e.stopImmediatePropagation(); Sheet.close(); return; }
-    const fz = document.querySelector('.fz');
-    if (fz) { e.preventDefault(); e.stopImmediatePropagation(); const cl = fz.querySelector('.fz-close'); if (cl) cl.click(); else closeLayer('fzoom'); return; }
+    const fz = document.querySelector('.fz:not(.hidden)');
+    if (fz) { e.preventDefault(); e.stopImmediatePropagation(); const cl = fz.querySelector('.fz-x'); if (cl) cl.click(); else closeLayer('facezoom'); return; }
     if (typeof Compress !== 'undefined' && Compress.openPanel) { e.preventDefault(); e.stopImmediatePropagation(); Compress.close(); return; }
     if (Search.open) { e.preventDefault(); e.stopImmediatePropagation(); Search.close(); return; }
     if (typeof TagIndex !== 'undefined' && TagIndex.open) { e.preventDefault(); e.stopImmediatePropagation(); TagIndex.close(); return; }

@@ -1040,7 +1040,7 @@ const People = (() => {
     const p = Tags.list.find((t) => t.name === q.tag);
     card.innerHTML = `<div class="pp-q-h">Este grupo é ${Tags.chip(q.tag)}?</div>
       <div class="pd-same-row"><div class="pp-faces pd-mosaic">${q.sample.slice(0, 4).map((id) => `<img data-crop="${id}" alt="" loading="lazy">`).join('')}</div>
-      <span class="pd-vs">?</span><div class="pd-same-p"><span class="pp-avatar pd-av" style="--c:${p ? p.color : '#888'}"></span><b>${esc(q.tag)}</b></div></div>
+      <span class="pd-vs">?</span><div class="pd-same-p"><span class="pp-avatar pd-av" style="--c:${p ? p.color : '#888'}">${PP_GAV}</span><b>${esc(q.tag)}</b></div></div>
       <div class="pp-note">${q.videos} vídeo(s) · ${pct(q.sim)} parecido — na dúvida, não marquei sozinho</div>`;
     api('people/person', { tag: q.tag }).then((r) => { if (r.faces[0]) $('.pd-av', card).innerHTML = `<img data-crop="${r.faces[0]}" alt="">`; }).catch(() => {});
     $('.pd-mosaic', card).onclick = () => zoom(q.faces.slice(0, 30), 0);
@@ -1218,7 +1218,7 @@ const People = (() => {
       const p = deskData.persons.find((x) => x.tag === tag);
       const hi = items.filter((x) => x.conf === 'alta');
       const h = el('div', 'pd-gh');
-      h.innerHTML = `<button class="pd-gh-p"><span class="pp-avatar pd-pav" style="--c:${p ? p.color : '#888'}">${p && p.face ? `<img data-crop="${p.face}" alt="">` : ''}</span><b>${esc(tag)}</b></button><small>${items.length} vídeo(s)</small>`;
+      h.innerHTML = `<button class="pd-gh-p"><span class="pp-avatar pd-pav" style="--c:${p ? p.color : '#888'}">${p && p.face ? `<img data-crop="${p.face}" alt="">` : PP_GAV}</span><b>${esc(tag)}</b></button><small>${items.length} vídeo(s)</small>`;
       $('.pd-gh-p', h).onclick = () => { personTab = 'sugs'; setView({ person: tag }); };
       if (hi.length) { const b = el('button', 'btn', `${icon('check')}Confirmar as de certeza alta (${hi.length})`); b.onclick = () => confirmItems(hi); h.appendChild(b); }
       const all = el('button', 'btn', `Selecionar as ${items.length}`); all.onclick = () => { items.forEach((x) => deskSel.add(sKey(x))); syncSel(); };

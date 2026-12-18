@@ -107,17 +107,20 @@ DEFAULTS = {
 }
 
 # ---------------------------------------------------------------- cores (claro, escuro)
-ACCENTS = {  # as mesmas duas cores do app (o resto das cores antigas volta para o roxo)
-    'Roxo': ('#8b5cf6', '#7c3aed'), 'Azul': ('#4c6fff', '#1f4dff'),
+ACCENTS = {  # (claro, escuro) — igual ao app web: mais escuro no claro para contraste sobre branco, mais vivo no escuro
+    'Roxo': ('#7c3aed', '#8b5cf6'), 'Azul': ('#1f4dff', '#4c6fff'),
 }
-# visual vidro do app: escuro quase todo preto, claro azulado
+ACCENT_HOVER = {
+    'Roxo': ('#6d28d9', '#7c3aed'), 'Azul': ('#1a3fd6', '#3b5ef5'),
+}
+# visual vidro do app: escuro preto puro, claro azulado
 BG = ('#f3f5fb', '#000000')
-SIDE = ('#ffffff', '#0b0b0f')
-CARD = ('#ffffff', '#111116')
-CARD2 = ('#eceff6', '#1b1b22')
+SIDE = ('#ffffff', '#0e0e11')
+CARD = ('#ffffff', '#131317')
+CARD2 = ('#eceef6', '#1e1e25')
 BORDER = ('#e2e6f0', '#24242d')
-TEXT = ('#12131a', '#f2f2f7')
-MUTED = ('#6b7080', '#8d8d9c')
+TEXT = ('#10142b', '#f2f2f5')
+MUTED = ('#636a86', '#9b9bab')
 GREEN, BLUE, RED, AMBER, GRAY, PINK, VIOLET, TEAL = '#22c55e', '#3b82f6', '#ef4444', '#f59e0b', '#8c93a8', '#ec4899', '#8b5cf6', '#14b8a6'
 STATE_STYLE = {
     'starting': ('Iniciando…', GRAY, 'idle'), 'working': ('Analisando rostos', GREEN, 'working'),
@@ -344,13 +347,17 @@ class App:
             self.start_helper()
 
     # ================================================================ utilidades de aparência
-    def set_window_icon(self, w):
+    def ac_rgb(self):
+        c = self.ac[1]  # destaque vivo sobre fundo preto do ícone
+        return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+    def set_window_icon(self, w, force=False):
         try:
-            if IS_WIN:
+            if IS_WIN and not force:
                 w.iconbitmap(default=icone.ensure_ico()) if w is self.root else w.iconbitmap(icone.ICO_PATH)
             from PIL import ImageTk
-            if not hasattr(self, '_icon_photo'):
-                self._icon_photo = ImageTk.PhotoImage(icone.make_icon(64))
+            if force or not hasattr(self, '_icon_photo'):
+                self._icon_photo = ImageTk.PhotoImage(icone.make_icon(64, accent=self.ac_rgb()))
             w.iconphoto(w is self.root, self._icon_photo)
         except Exception:
             pass
@@ -358,6 +365,10 @@ class App:
     @property
     def ac(self):
         return ACCENTS[self.cfg['accent']]
+
+    @property
+    def ac_hover(self):
+        return ACCENT_HOVER[self.cfg['accent']]
 
     def dark(self):
         return ctk.get_appearance_mode() == 'Dark'
@@ -393,7 +404,7 @@ class App:
 
     def seg(self, parent, values, command, **kw):
         return Seg(parent, values=values, command=command, font=self.font(12, 'bold'), height=32,
-                   selected_color=self.ac, selected_hover_color=self.ac[1], fg_color=CARD2,
+                   selected_color=self.ac, selected_hover_color=self.ac_hover, fg_color=CARD2,
                    unselected_color=CARD2, unselected_hover_color=BORDER, text_color=TEXT, **kw)
 
     def switch(self, parent, text, var, command=None):
@@ -409,7 +420,7 @@ class App:
     def button(self, parent, text, command, primary=False, icon=None, **kw):
         if primary:
             return ctk.CTkButton(parent, text=text, command=command, font=self.font(13, 'bold'), height=36, corner_radius=12,
-                                 fg_color=self.ac, hover_color=self.ac[1], text_color='#ffffff', image=self.img(icon, '#ffffff', 16) if icon else None, **kw)
+                                 fg_color=self.ac, hover_color=self.ac_hover, text_color='#ffffff', image=self.img(icon, '#ffffff', 16) if icon else None, **kw)
         return ctk.CTkButton(parent, text=text, command=command, font=self.font(13), height=36, corner_radius=12,
                              fg_color=CARD2, hover_color=BORDER, text_color=TEXT, image=self.img(icon, None, 16) if icon else None, **kw)
 
@@ -429,19 +440,19 @@ class App:
 
     def gimg(self, icon, size=40, under=CARD):
         """Ícone de vidro (igual ao app): círculo na cor de destaque atrás e vidro fosco na frente, um para cada tema."""
-        acc = self.ac[0]
-        key = ('glass', icon, acc, size, under)
+        acc_lt, acc_dk = self.ac
+        key = ('glass', icon, acc_lt, acc_dk, size, under)
         cache = self.__dict__.setdefault('_imgs', {})
         if key not in cache:
             rgb = lambda c: tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))  # noqa: E731
-            lt = icone.badge(icon, rgb(acc), size * 2, rgb(under[0]), dark=False)
-            dk = icone.badge(icon, rgb(acc), size * 2, rgb(under[1]), dark=True)
+            lt = icone.badge(icon, rgb(acc_lt), size * 2, rgb(under[0]), dark=False)
+            dk = icone.badge(icon, rgb(acc_dk), size * 2, rgb(under[1]), dark=True)
             cache[key] = ctk.CTkImage(lt, dk, size=(size, size))
         return cache[key]
 
-    def badge(self, parent, icon, color=None, size=40):
+    def badge(self, parent, icon, color=None, size=40, under=CARD):
         """Ícone de vidro num rótulo (a cor de destaque vale para todos, como no app)."""
-        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent', image=self.gimg(icon, size))
+        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent', image=self.gimg(icon, size, under))
 
     def dot_img(self, color, size=12):
         rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
@@ -462,10 +473,10 @@ class App:
         self.show_page(self.page)
 
     def build_sidebar(self):
-        sb = ctk.CTkFrame(self.shell, fg_color=SIDE, corner_radius=0, width=230, border_width=0)
-        sb.grid(row=0, column=0, sticky='nsw'); sb.grid_propagate(False); sb.pack_propagate(False)
-        logo = ctk.CTkFrame(sb, fg_color='transparent'); logo.pack(fill='x', padx=18, pady=(20, 18))
-        im = icone.make_icon(96, accent=tuple(int(self.ac[0][i:i + 2], 16) for i in (1, 3, 5)))
+        sb = ctk.CTkFrame(self.shell, fg_color=SIDE, corner_radius=20, width=230, border_width=1, border_color=BORDER)
+        sb.grid(row=0, column=0, sticky='nsw', padx=(12, 0), pady=12); sb.grid_propagate(False); sb.pack_propagate(False)
+        logo = ctk.CTkFrame(sb, fg_color='transparent'); logo.pack(fill='x', padx=16, pady=(18, 16))
+        im = icone.make_icon(96, accent=self.ac_rgb())
         ctk.CTkLabel(logo, text='', image=ctk.CTkImage(im, im, size=(42, 42))).pack(side='left')
         t = ctk.CTkFrame(logo, fg_color='transparent'); t.pack(side='left', padx=(10, 0))
         self.label(t, 'Zima Video', 17, 'bold').pack(anchor='w')
@@ -476,18 +487,18 @@ class App:
             b = ctk.CTkButton(sb, text='  ' + text, anchor='w', height=44, corner_radius=14, font=self.font(14),
                               fg_color='transparent', hover_color=CARD2, text_color=TEXT, image=self.gimg(icon, 24, SIDE),
                               command=lambda k=key: self.show_page(k))
-            b.pack(fill='x', padx=12, pady=2)
+            b.pack(fill='x', padx=10, pady=2)
             self.nav[key] = b
         # situação + botões, embaixo
-        bottom = ctk.CTkFrame(sb, fg_color='transparent'); bottom.pack(side='bottom', fill='x', padx=12, pady=16)
-        st = ctk.CTkFrame(bottom, fg_color=CARD2, corner_radius=12); st.pack(fill='x', pady=(0, 10))
+        bottom = ctk.CTkFrame(sb, fg_color='transparent'); bottom.pack(side='bottom', fill='x', padx=10, pady=14)
+        st = ctk.CTkFrame(bottom, fg_color=CARD2, corner_radius=14); st.pack(fill='x', pady=(0, 10))
         row = ctk.CTkFrame(st, fg_color='transparent'); row.pack(fill='x', padx=12, pady=(10, 0))
         self.side_dot = ctk.CTkLabel(row, text='', width=12, height=12, image=self.dot_img(GRAY)); self.side_dot.pack(side='left', padx=(0, 8))
         self.side_state = self.label(row, 'Iniciando…', 13, 'bold'); self.side_state.pack(side='left', fill='x')
         self.side_level = self.label(st, '', 12, color=MUTED, wraplength=180); self.side_level.pack(fill='x', padx=12, pady=(2, 0))
         self.side_up = self.label(st, '', 11, color=MUTED); self.side_up.pack(fill='x', padx=12, pady=(0, 10))
-        self.btn_pause = ctk.CTkButton(bottom, text='Pausar', command=self.toggle_pause, height=40, corner_radius=10, font=self.font(14, 'bold'),
-                                       fg_color=self.ac, hover_color=self.ac[1], text_color='#ffffff', image=self.img('pause', '#ffffff', 16))
+        self.btn_pause = ctk.CTkButton(bottom, text='Pausar', command=self.toggle_pause, height=40, corner_radius=12, font=self.font(14, 'bold'),
+                                       fg_color=self.ac, hover_color=self.ac_hover, text_color='#ffffff', image=self.img('pause', '#ffffff', 16))
         self.btn_pause.pack(fill='x', pady=(0, 6))
         self.button(bottom, 'Abrir o Zima Video', self.open_web, icon='open').pack(fill='x')
 
@@ -498,9 +509,9 @@ class App:
         self.pages[key].pack(fill='both', expand=True)
         for k, b in self.nav.items():
             on = k == key
+            ico = {'painel': 'home', 'historico': 'history', 'atividade': 'log', 'config': 'settings', 'aparencia': 'palette'}[k]
             b.configure(fg_color=CARD2 if on else 'transparent', text_color=self.ac if on else TEXT, font=self.font(14, 'bold' if on else 'normal'),
-                        image=self.gimg({'painel': 'home', 'historico': 'history', 'atividade': 'log',
-                                         'config': 'settings', 'aparencia': 'palette'}[k], 24, SIDE))
+                        image=self.gimg(ico, 24, CARD2 if on else SIDE))
 
     def page_frame(self, title, subtitle=''):
         page = ctk.CTkScrollableFrame(self.content, fg_color='transparent', corner_radius=0,
@@ -572,7 +583,7 @@ class App:
             cell = ctk.CTkFrame(g, fg_color=CARD2, corner_radius=12)
             cell.grid(row=i // 2, column=i % 2, sticky='nsew', padx=(0 if i % 2 == 0 else 6, 6 if i % 2 == 0 else 0), pady=(0, 10))
             top = ctk.CTkFrame(cell, fg_color='transparent'); top.pack(fill='x', padx=12, pady=(10, 4))
-            ctk.CTkLabel(top, text='', image=self.img(icon, color, 18)).pack(side='left', padx=(0, 8))
+            ctk.CTkLabel(top, text='', image=self.gimg(icon, 20, CARD2)).pack(side='left', padx=(0, 8))
             self.label(top, label, 12, 'bold').pack(side='left')
             val = self.label(top, '—', 12, 'bold', color=color); val.pack(side='right')
             b = self.bar(cell, color, 8); b.pack(fill='x', padx=12)
@@ -616,7 +627,7 @@ class App:
                      rowheight=rh, font=(FONT or 'TkDefaultFont', 10))
         st.configure('Zv.Treeview.Heading', background=self.col(CARD2), foreground=self.col(MUTED), borderwidth=0, relief='flat',
                      font=(FONT or 'TkDefaultFont', 10, 'bold'), padding=(8, 6))
-        st.map('Zv.Treeview', background=[('selected', self.ac[0])], foreground=[('selected', '#ffffff')])
+        st.map('Zv.Treeview', background=[('selected', self.col(self.ac))], foreground=[('selected', '#ffffff')])
         st.map('Zv.Treeview.Heading', background=[('active', self.col(BORDER))])
         st.layout('Zv.Treeview', [('Treeview.treearea', {'sticky': 'nswe'})])
         cols = ('quando', 'tipo', 'video', 'resultado', 'tempo')
@@ -629,7 +640,7 @@ class App:
         tv.tag_configure('erro', foreground=RED)
         tv.tag_configure('pulado', foreground=AMBER)
         tv.tag_configure('comp', foreground=self.col(TEXT))
-        tv.tag_configure('odd', background=self.col(('#f7f8fb', '#1d2130')))
+        tv.tag_configure('odd', background=self.col(('#f6f7fb', '#17171e')))
         tv.bind('<Double-1>', lambda e: (lambda it: it and messagebox.showinfo(APP, '\n'.join(f'{h}: {v}' for h, v in zip(
             ('Quando', 'Tipo', 'Vídeo', 'Resultado', 'Tempo'), tv.item(it, 'values')))))(tv.focus()))
         self.tv = tv
@@ -709,9 +720,9 @@ class App:
                    12, color=MUTED, wraplength=680).pack(fill='x', pady=(0, 8))
         r = ctk.CTkFrame(b, fg_color='transparent'); r.pack(fill='x', pady=4)
         self.label(r, 'Trechos lidos ao mesmo tempo (no nível Máximo)', 13).pack(side='left')
-        self.par_val = self.label(r, '', 13, 'bold', color=VIOLET); self.par_val.pack(side='right', padx=(10, 0))
+        self.par_val = self.label(r, '', 13, 'bold', color=self.ac); self.par_val.pack(side='right', padx=(10, 0))
         self.par = ctk.CTkSlider(r, from_=1, to=12, number_of_steps=11, width=220, command=lambda v: self.on_form(),
-                                 progress_color=self.ac, button_color=self.ac, button_hover_color=self.ac[1], fg_color=CARD2)
+                                 progress_color=self.ac, button_color=self.ac, button_hover_color=self.ac_hover, fg_color=CARD2)
         self.par.pack(side='right')
         self.v_hwdec = tk.BooleanVar()
         self.switch(b, 'Ler os vídeos pela placa de vídeo (mais rápido; desliga sozinho se der problema)', self.v_hwdec).pack(anchor='w', pady=(8, 0))
@@ -748,12 +759,12 @@ class App:
         self.theme_seg = self.seg(b, ['Escuro', 'Claro', 'Igual ao Windows'], self.on_theme); self.theme_seg.pack(anchor='w')
         self.theme_seg.set({'dark': 'Escuro', 'light': 'Claro'}.get(self.cfg['theme'], 'Igual ao Windows'))
 
-        b = self.section(p, 'Cor de destaque', 'palette', self.ac[0])
+        b = self.section(p, 'Cor de destaque', 'palette', self.col(self.ac))
         row = ctk.CTkFrame(b, fg_color='transparent'); row.pack(anchor='w')
-        for name, (c1, c2) in ACCENTS.items():
+        for name, pair in ACCENTS.items():
             cell = ctk.CTkFrame(row, fg_color='transparent'); cell.pack(side='left', padx=(0, 14))
             on = name == self.cfg['accent']
-            ctk.CTkButton(cell, text='✓' if on else '', width=44, height=44, corner_radius=22, fg_color=c1, hover_color=c2,
+            ctk.CTkButton(cell, text='✓' if on else '', width=44, height=44, corner_radius=22, fg_color=pair, hover_color=ACCENT_HOVER[name],
                           border_width=3 if on else 0, border_color=TEXT, font=self.font(18, 'bold'), text_color='#ffffff',
                           command=lambda n=name: self.on_accent(n)).pack()
             self.label(cell, name, 11, color=TEXT if on else MUTED).pack(pady=(4, 0))
@@ -859,6 +870,9 @@ class App:
 
     def on_accent(self, name):
         self.cfg['accent'] = name; self.save()
+        self.set_window_icon(self.root, force=True)
+        self.icon_state = None
+        self.update_tray()
         self.root.after(10, self.rebuild)
 
     def on_scale(self, v):
@@ -1390,7 +1404,7 @@ class App:
             pystray.MenuItem('Sair', lambda i, it: self.q.put(('cmd', 'quit'))),
         )
         try:
-            self.tray = pystray.Icon('zima_ajudante', icone.make_icon(64, 'working'), APP, menu)
+            self.tray = pystray.Icon('zima_ajudante', icone.make_icon(64, 'working', accent=self.ac_rgb()), APP, menu)
             self.tray.run_detached()
         except Exception:
             self.tray = None
@@ -1404,7 +1418,7 @@ class App:
         title = f'{APP}\n{self.side_state.cget("text")} · {lvl}'
         try:
             if st != self.icon_state:
-                self.icon_state = st; self.tray.icon = icone.make_icon(64, st)
+                self.icon_state = st; self.tray.icon = icone.make_icon(64, st, accent=self.ac_rgb())
             self.tray.title = title[:120]
         except Exception:
             pass
