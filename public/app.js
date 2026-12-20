@@ -123,6 +123,7 @@ function shortcutsModal(back) {
       ['Navegação', [
         ['Pesquisar arquivos e pastas', ['/']],
         ['Alternar modo discreto', ['D']],
+        ['Botão de emergência (mostrar / voltar)', ['\\']],
         ['Abrir esta ajuda', ['?']],
         ['Fechar janela / sair', ['Esc']],
       ]],
@@ -914,6 +915,7 @@ function browserMenu() {
     Sheet.row(b, { ico: 'sort', label: 'Ordenar por', value: curSort, chevron: true, onClick: () => sortSubMenu(browserMenu) });
     Sheet.row(b, { ico: 'autoplay', label: 'Mostrar', value: curFilter, chevron: true, onClick: () => filterSubMenu(browserMenu) });
     Sheet.row(b, { ico: 'palette', label: 'Aparência e tema', value: `${(THEMES[prefs.theme] || THEMES.dark).label} · ${(ACCENTS[prefs.accent] || ACCENTS.purple).label}`, chevron: true, onClick: () => appearanceMenu(browserMenu) });
+    if (typeof Panic !== 'undefined') Sheet.row(b, { ico: 'eye-off', label: 'Botão de emergência', value: Panic.enabled ? 'Ligado' : 'Desligado', chevron: true, onClick: () => Panic.menu(browserMenu) });
     Sheet.row(b, { ico: 'video', label: 'Somente mídia e pastas', toggle: true, on: prefs.mediaOnly, onClick: (ev) => { prefs.mediaOnly = !prefs.mediaOnly; savePrefs(); ev.currentTarget.classList.toggle('on', prefs.mediaOnly); B.render(); } });
     Sheet.row(b, { ico: 'autoplay', label: 'Prévia em vídeo nas miniaturas', toggle: true, on: prefs.previews, onClick: (ev) => { prefs.previews = !prefs.previews; savePrefs(); ev.currentTarget.classList.toggle('on', prefs.previews); if (!prefs.previews) Preview.stop(); else Preview.refresh(); } });
     Sheet.row(b, { ico: prefs.view === 'grid' ? 'list' : 'grid', label: prefs.view === 'grid' ? 'Ver em lista' : 'Ver em grade', onClick: () => { toggleView(); Sheet.close(); } });
