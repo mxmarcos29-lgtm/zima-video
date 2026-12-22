@@ -35,7 +35,7 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, 'fora.txt'), 'não pode sair da pasta de mídia');
   srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     env: { ...process.env, PORT: String(PORT), MEDIA_ROOT: media, CACHE_DIR: path.join(tmp, 'cache'), DATA_DIR: path.join(tmp, 'data'),
-      AUTH_USER: 'ana', AUTH_PASS: 'segredo', ADMIN_PASSWORD: 'adm', THUMBNAILS: '0', PREVIEWS: '0', PREGEN: 'off' },
+      AUTH_USER: 'ana', AUTH_PASS: 'segredo', ADMIN_PASSWORD: 'adm', THUMBNAILS: '0', PREVIEWS: '0', PREGEN: 'off', WATCH_SECONDS: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (let i = 0; i < 100; i++) {
@@ -262,4 +262,38 @@ test('Pessoas: confirmar uma vez resolve a pergunta e persiste a resposta', asyn
   }
   const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'people.json'), 'utf8'));
   assert.equal(saved.answered[rel + '|' + tag], 'faces');
+});
+
+const zlib = require('node:zlib');
+const searchNames = async (q) => JSON.parse((await req('/api/search?media=0&q=' + encodeURIComponent(q))).body).results.map((r) => r.path);
+async function until(fn, ms = 8000) {
+  const t0 = Date.now();
+  for (;;) { if (await fn()) return true; if (Date.now() - t0 > ms) return false; await new Promise((r) => setTimeout(r, 250)); }
+}
+
+test('busca: pasta nova, renomeada e apagada entram/saem do índice sem reler tudo', async () => {
+  await searchNames('a'); // garante o índice pronto
+  fs.mkdirSync(path.join(media, 'Novos', 'Sub'), { recursive: true });
+  fs.writeFileSync(path.join(media, 'Novos', 'Sub', 'quindim.mp4'), Buffer.alloc(10));
+  assert.ok(await until(async () => (await searchNames('quindim')).includes('Novos/Sub/quindim.mp4')), 'arquivo novo não entrou no índice');
+  fs.renameSync(path.join(media, 'Novos', 'Sub'), path.join(media, 'Novos', 'Outra'));
+  assert.ok(await until(async () => { const r = await searchNames('quindim'); return r.includes('Novos/Outra/quindim.mp4') && !r.includes('Novos/Sub/quindim.mp4'); }), 'pasta renomeada não foi atualizada');
+  fs.rmSync(path.join(media, 'Novos'), { recursive: true, force: true });
+  assert.ok(await until(async () => (await searchNames('quindim')).length === 0), 'pasta apagada continuou no índice');
+});
+
+test('resposta grande vai comprimida (gzip) e chega inteira', async () => {
+  const dir = path.join(media, 'Muitos');
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 500; i++) fs.writeFileSync(path.join(dir, `video de teste com um nome bem comprido numero ${String(i).padStart(4, '0')}.mp4`), '');
+  const r = await req('/api/list?path=Muitos', { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['content-encoding'], 'gzip');
+  const j = JSON.parse(zlib.gunzipSync(r.body));
+  assert.equal(j.entries.length, 500);
+});
+
+test('carga do NAS: informa núcleos e limite de conversões', async () => {
+  const j = JSON.parse((await req('/api/load')).body);
+  assert.ok(j.cores >= 1 && j.transcodeMax >= 1 && j.transcodes === 0);
 });

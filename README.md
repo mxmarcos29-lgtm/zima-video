@@ -172,10 +172,17 @@ Se a GPU falhar com algum arquivo, o servidor volta automaticamente para convers
 | `PREVIEWS` | `1` | `0` desativa as prévias em vídeo |
 | `PREGEN` | `all` | Prepara em segundo plano (prioridade mínima, pausa enquanto alguém assiste): `all` = miniaturas + prévias + storyboards, `thumbs` = só miniaturas, `off` = desligado |
 | `PREVIEW_CONCURRENCY` | `1` | Prévias geradas em paralelo |
-| `SEARCH_INDEX_TTL` | `600` | Segundos até reindexar a pesquisa |
+| `SEARCH_INDEX_TTL` | `3600` | Segundos até reconstruir o índice da pesquisa inteiro (pastas alteradas são atualizadas sozinhas em até ~30 s) |
+| `TRANSCODE_MAX` | metade dos núcleos (1 a 4; `4` com VA-API) | Conversões ao vivo ao mesmo tempo. Acima disso, o app avisa que o NAS está ocupado em vez de travar |
 | `DATA_DIR` | `CACHE_DIR` | Onde ficam `favorites.json`, `tags.json` e `trash.json` |
 | `ADMIN_PIN` | vazio | PIN do modo administrador, 4 a 8 números (opcional: dá para criar o PIN pelo app). `ADMIN_PASSWORD` de instalações antigas ainda funciona |
 | `SHOW_HIDDEN` | `0` | `1` mostra arquivos ocultos (`.x`, `@eaDir`…) |
+
+### Desempenho e uso do NAS
+- **Quem assiste tem prioridade.** Miniaturas, prévias e storyboards preparados em segundo plano e a compressão feita no NAS **pausam de verdade** enquanto alguém assiste ou navega, e continuam sozinhos depois. Rodam com prioridade mínima de CPU e de disco.
+- **Conversões com limite.** Cada conversão ao vivo usa no máximo (núcleos − 1) threads, com prioridade um pouco abaixo do app: sobra sempre um núcleo para o ZimaOS e para o app continuar respondendo.
+- **Busca leve.** Arquivos novos, renomeados ou apagados entram na busca relendo só a pasta que mudou (antes era a biblioteca inteira).
+- `GET /api/load` mostra a carga do NAS: núcleos, conversões em andamento e limite, tarefas de fundo e se estão em pausa.
 
 ## Compressor (deixar vídeos menores sem bagunçar)
 

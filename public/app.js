@@ -925,7 +925,7 @@ function browserMenu() {
     // andamento da preparação de miniaturas/prévias em segundo plano
     const pg = el('div', 'sheet-note hidden'); b.appendChild(pg);
     api('pregen').then((r) => {
-      if (r.enabled && r.running && r.total) { pg.textContent = `Preparando miniaturas e prévias em segundo plano: ${r.done} de ${r.total}`; pg.classList.remove('hidden'); }
+      if (r.enabled && r.running && r.total) { pg.textContent = `Preparando miniaturas e prévias em segundo plano: ${r.done} de ${r.total}${r.paused ? ' (em pausa enquanto alguém assiste ou navega)' : ''}`; pg.classList.remove('hidden'); }
     }).catch(() => {});
     if (Tags.list.length) Sheet.row(b, { ico: 'person', label: 'Todas as pessoas (A–Z)', value: String(Tags.list.length), chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => TagIndex.show(Tags)); } });
     if (Labels.list.length) Sheet.row(b, { ico: 'tag', label: 'Todas as tags (A–Z)', value: String(Labels.list.length), chevron: true, onClick: () => { Sheet.close(); whenHistoryIdle(() => TagIndex.show(Labels)); } });
@@ -1467,7 +1467,13 @@ const P = {
       return;
     }
     spinner(false);
-    toast(msg || 'Não foi possível reproduzir este arquivo', null, null, 6000);
+    // conversão recusada porque o NAS já está no limite: explica em vez de "erro de mídia"
+    const item = this.item;
+    api('load').then((l) => {
+      if (this.item !== item) return;
+      if (l.transcodes >= l.transcodeMax) toast('O NAS já está convertendo outros vídeos agora. Tente de novo em instantes ou escolha a qualidade Original.', null, null, 7000);
+      else toast(msg || 'Não foi possível reproduzir este arquivo', null, null, 6000);
+    }).catch(() => toast(msg || 'Não foi possível reproduzir este arquivo', null, null, 6000));
   },
 
   seek(t) {

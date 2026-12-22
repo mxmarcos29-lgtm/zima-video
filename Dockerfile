@@ -4,6 +4,10 @@ FROM node:22-alpine
 RUN apk add --no-cache ffmpeg tini \
  && if [ "$(uname -m)" = "x86_64" ]; then apk add --no-cache intel-media-driver libva-intel-driver mesa-va-gallium || true; fi
 
+# ionice: tarefas de fundo com prioridade de disco "ociosa" (não disputam o HD com quem está assistindo).
+# Opcional: sem ele o app funciona igual, só sem essa prioridade
+RUN apk add --no-cache util-linux-misc || true
+
 WORKDIR /app
 COPY package.json server.js people.js common.js ./
 COPY public ./public

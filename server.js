@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { spawn } = require('child_process');
+const os = require('os');
 const { Worker } = require('worker_threads');
 const {
   norm, sha1, HttpError, pathHelpers, saveJSON, loadJSON, TAG_COLORS, ptSort, cleanTagName, tagKey, findTag,
@@ -32,8 +33,14 @@ const THUMBNAILS = process.env.THUMBNAILS !== '0';
 const PREVIEWS = process.env.PREVIEWS !== '0';
 // pré-geração em segundo plano: all = miniaturas + prévias + storyboards | thumbs = só miniaturas | off
 const PREGEN = (process.env.PREGEN || 'all').toLowerCase();
-const NICE = ['/usr/bin/nice', '/bin/nice'].find((f) => { try { fs.accessSync(f); return true; } catch { return false; } });
-const INDEX_TTL = parseInt(process.env.SEARCH_INDEX_TTL || '600', 10) * 1000;
+const findBin = (...cands) => cands.find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } });
+const NICE = findBin('/usr/bin/nice', '/bin/nice');
+// prioridade de disco "ociosa" para tarefas de fundo: só lêem o HD quando ninguém mais está usando
+const IONICE = findBin('/usr/bin/ionice', '/bin/ionice');
+// núcleos de CPU que o contêiner pode usar: limita conversões e deixa sempre um núcleo para o sistema (ZimaOS) e o app
+const CORES = Math.max(1, (os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 1);
+// reconstrução completa do índice (rede de segurança): as mudanças do dia a dia entram pela atualização por pasta
+const INDEX_TTL = parseInt(process.env.SEARCH_INDEX_TTL || '3600', 10) * 1000;
 const SEG = 4; // duração dos segmentos HLS (s): menor = conversão começa a tocar mais cedo
 const PUBLIC = path.join(__dirname, 'public');
 const { resolveSafe, relOf } = pathHelpers(ROOT);
@@ -92,21 +99,73 @@ fs.mkdirSync(path.join(CACHE, 'hls'), { recursive: true });
 
 const acceptsGzip = (req) => !!req && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
 function sendJSON(res, obj, code = 200) {
-  let body = Buffer.from(JSON.stringify(obj));
+  const body = Buffer.from(JSON.stringify(obj));
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' };
-  // respostas grandes (a tela de Reconhecimento facial passa de 1 MB): compressão rápida, para não segurar o servidor
-  if (body.length > 1400 && acceptsGzip(res.req)) { body = zlib.gzipSync(body, { level: body.length > 256 * 1024 ? 1 : 6 }); headers['Content-Encoding'] = 'gzip'; }
-  headers['Content-Length'] = body.length;
-  res.writeHead(code, headers);
-  res.end(body);
+  const send = (b) => {
+    if (res.destroyed || res.headersSent) return;
+    headers['Content-Length'] = b.length;
+    res.writeHead(code, headers);
+    res.end(b);
+  };
+  if (body.length <= 1400 || !acceptsGzip(res.req)) return send(body);
+  headers['Content-Encoding'] = 'gzip';
+  // pequenas: na hora. Grandes (a tela de Reconhecimento facial passa de 1 MB): compressão rápida fora da linha
+  // principal, para o servidor continuar atendendo os outros pedidos enquanto comprime
+  if (body.length < 64 * 1024) return send(zlib.gzipSync(body, { level: 6 }));
+  zlib.gzip(body, { level: 1 }, (e, gz) => { if (e) { delete headers['Content-Encoding']; send(body); } else send(gz); });
 }
 
-function run(cmd, args, { timeout = 120000, maxBuffer = 64 * 1024 * 1024, bg = false } = {}) {
+// ---------------------------------------------------------------- processos (prioridades e tarefas de fundo)
+// Comando com prioridade: fundo = CPU mínima (nice 19) + disco ocioso (ionice classe 3); conversão para quem assiste
+// = nice 5 (abaixo do próprio app, que precisa continuar respondendo). nice/ionice trocam de programa sem mudar o
+// número do processo, então os sinais (pausar/continuar/encerrar) chegam direto ao ffmpeg.
+function prio(cmd, args, level) {
+  let a = [cmd, ...args];
+  if (level === 'bg') { if (NICE) a = [NICE, '-n', '19', ...a]; if (IONICE) a = [IONICE, '-c', '3', ...a]; }
+  else if (level === 'play' && NICE) a = [NICE, '-n', '5', ...a];
+  return spawn(a[0], a.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+// Tarefas de fundo (miniaturas, prévias e storyboards da pré-geração, compressão no NAS) PAUSAM de verdade
+// (SIGSTOP) enquanto alguém assiste ou navega, e continuam (SIGCONT) quando o NAS fica livre: não disputam
+// disco nem CPU com o vídeo. O tempo limite só conta enquanto a tarefa está rodando.
+// Se o usuário pedir exatamente o item que uma tarefa de fundo está fazendo, ela deixa de ser pausada (promoteBg).
+const bgProcs = new Set();
+const promoted = new Map(); // etiqueta → quando foi pedida por um usuário
+let bgPaused = false;
+function promoteBg(tag) {
+  promoted.set(tag, Date.now());
+  for (const b of bgProcs) if (b.tag === tag && !b.fg) { b.fg = true; if (b.paused) { try { b.proc.kill('SIGCONT'); } catch { /* já saiu */ } b.paused = false; } }
+}
+function trackBg(proc, { tag = '', timeout = 0, onTimeout } = {}) {
+  const b = { proc, tag, timeout, active: 0, paused: false, fg: !!(tag && promoted.has(tag)), onTimeout };
+  bgProcs.add(b);
+  proc.once('close', () => bgProcs.delete(b));
+  bgTick(true);
+  return b;
+}
+let bgLast = Date.now();
+function bgTick(onlyPause = false) {
+  const now = Date.now(); const dt = onlyPause ? 0 : now - bgLast; if (!onlyPause) bgLast = now;
+  const busy = isBusy();
+  bgPaused = busy && bgProcs.size > 0;
+  for (const b of bgProcs) {
+    const want = busy && !b.fg;
+    if (want !== b.paused) { try { b.proc.kill(want ? 'SIGSTOP' : 'SIGCONT'); b.paused = want; } catch { /* já saiu */ } }
+    if (!b.paused && b.timeout) { b.active += dt; if (b.active > b.timeout) { try { b.proc.kill('SIGKILL'); } catch { /* ignore */ } if (b.onTimeout) b.onTimeout(); } }
+  }
+}
+setInterval(() => bgTick(), 1000).unref();
+setInterval(() => { const now = Date.now(); for (const [k, t] of promoted) if (now - t > 30 * 60000) promoted.delete(k); }, 60000).unref();
+
+function run(cmd, args, { timeout = 120000, maxBuffer = 64 * 1024 * 1024, bg = false, tag = '' } = {}) {
   return new Promise((resolve, reject) => {
-    // bg: tarefas de segundo plano rodam com prioridade mínima de CPU (nice 19)
-    const p = bg && NICE ? spawn(NICE, ['-n', '19', cmd, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }) : spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = prio(cmd, args, bg ? 'bg' : '');
     const out = []; let size = 0; let err = '';
-    const timer = setTimeout(() => p.kill('SIGKILL'), timeout);
+    // fundo: o relógio do tempo limite para quando a tarefa é pausada; primeiro plano: relógio comum
+    let timer = null;
+    if (bg) trackBg(p, { tag, timeout });
+    else timer = setTimeout(() => p.kill('SIGKILL'), timeout);
     p.stdout.on('data', (d) => { size += d.length; if (size <= maxBuffer) out.push(d); });
     p.stderr.on('data', (d) => { if (err.length < 8000) err += d; });
     p.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -148,6 +207,8 @@ const thumbQueue = makeQueue(parseInt(process.env.THUMB_CONCURRENCY || '2', 10),
 const previewQueue = makeQueue(2, 60);
 const subQueue = makeQueue(1);
 const clipQueue = makeQueue(parseInt(process.env.PREVIEW_CONCURRENCY || '1', 10), 3);
+// ffprobe: rápido, mas abrir uma pasta grande ou vários pedidos juntos disparavam dezenas ao mesmo tempo
+const probeQueue = makeQueue(Math.max(2, Math.min(6, CORES)));
 
 /** Evita trabalho duplicado para a mesma chave. */
 const inflight = new Map();
@@ -184,8 +245,8 @@ async function listDir(rel) {
   return { path: relOf(abs), entries: entries.map((e) => { const r = relOf(path.join(abs, e.name)); return { ...e, tags: tagsOf(r), labels: labelsOf(r), views: viewsOf(r) }; }) };
 }
 async function readEntries(abs, st) {
-  // pasta alterada depois da última indexação → reindexa em segundo plano
-  if (index && st.mtimeMs > indexBuiltAt && !indexBuilding) indexBuilding = buildIndex().finally(() => { indexBuilding = null; });
+  // pasta alterada depois da última indexação → atualiza só ela no índice, em segundo plano
+  if (index && !indexBuilding && dirMtimes.get(abs) !== st.mtimeMs) indexBuilding = refreshDirs([abs]).catch((e) => console.warn('[busca]', e.message)).finally(() => { indexBuilding = null; });
   const dirents = await fsp.readdir(abs, { withFileTypes: true });
   const entries = [];
   const items = dirents.filter((d) => !isHidden(d.name));
@@ -246,15 +307,75 @@ async function buildIndex() {
   return out;
 }
 
-// A cada 30 s confere só a data das pastas (rápido, não lê os arquivos): se alguma mudou (arquivo novo,
-// apagado ou renomeado), refaz o índice. Assim um vídeo novo entra na fila de reconhecimento em até ~30 s,
-// em vez de esperar os 10 minutos de validade do índice. Funciona também com arquivos copiados pela rede.
+const parentRel = (p) => { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); };
+const underRel = (p, pre) => pre === '' || p === pre || p.startsWith(pre + '/');
+
+/**
+ * Atualiza no índice só as pastas que mudaram (em vez de reler a biblioteca inteira): relê cada uma, entra nas
+ * subpastas novas (ou renomeadas) e tira do índice o que sumiu, inclusive o conteúdo de subpastas apagadas.
+ * Copiar uma pasta grande para o NAS deixava o servidor relendo tudo a cada 30 s; agora são só algumas pastas.
+ */
+async function refreshDirs(dirs) {
+  if (!index) return getIndex();
+  const t0 = Date.now();
+  const scanned = new Set(); const gone = []; const added = []; const newCache = [];
+  const stack = [...new Set(dirs)];
+  while (stack.length) {
+    const dir = stack.pop();
+    if (scanned.has(dir)) continue;
+    const st = await statSafe(dir);
+    if (!st || !st.isDirectory()) { gone.push(relOf(dir)); continue; }
+    scanned.add(dir);
+    dirMtimes.set(dir, st.mtimeMs);
+    let dirents;
+    try { dirents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const d of dirents) {
+      if (isHidden(d.name)) continue;
+      const abs = path.join(dir, d.name);
+      let isDir = d.isDirectory();
+      if (d.isSymbolicLink()) { const s2 = await statSafe(abs); if (!s2) continue; isDir = s2.isDirectory(); }
+      const rel = relOf(abs);
+      if (isDir && await isCacheDir(abs)) { if (!cacheRels.has(rel)) newCache.push(rel); continue; }
+      added.push({ p: rel, n: norm(d.name), d: isDir, t: isDir ? 'dir' : typeOf(d.name) });
+      if (isDir && !dirMtimes.has(abs)) stack.push(abs); // subpasta nova: o conteúdo dela também entra
+    }
+  }
+  const scannedRel = new Set([...scanned].map(relOf));
+  const keep = new Set(added.map((it) => it.p));
+  // subpastas que existiam nas pastas relidas e não existem mais (apagadas/renomeadas): sai tudo o que havia dentro
+  for (const it of index) if (it.d && scannedRel.has(parentRel(it.p)) && !keep.has(it.p)) gone.push(it.p);
+  const oldVideos = new Set();
+  const next = [];
+  for (const it of index) {
+    const replaced = scannedRel.has(parentRel(it.p));
+    if (replaced || gone.some((g) => underRel(it.p, g))) { if (it.t === 'video') oldVideos.add(it.p); continue; }
+    next.push(it);
+  }
+  for (const it of added) next.push(it);
+  for (const g of gone) for (const k of [...dirMtimes.keys()]) if (underRel(relOf(k), g)) dirMtimes.delete(k);
+  index = next;
+  if (added.some((it) => it.t === 'video' && !oldVideos.has(it.p))) wakeWorkers();
+  if (newCache.length) { for (const c of newCache) cacheRels.add(c); if (engine) engine.emit('cacheRels', [...cacheRels]); purgeCacheItems().catch(() => {}); }
+  for (const d of scanned) listCache.delete(d);
+  console.log(`[busca] ${scanned.size} pasta(s) atualizada(s) no índice em ${Date.now() - t0}ms (${index.length} itens)`);
+  return index;
+}
+
+// A cada 30 s confere só a data das pastas (rápido, não lê os arquivos): as que mudaram (arquivo novo, apagado
+// ou renomeado) são relidas. Assim um vídeo novo entra na fila de reconhecimento em até ~30 s. Funciona também
+// com arquivos copiados pela rede. Muitas pastas mudadas de uma vez → reconstrução completa (mais simples).
 async function watchDirs() {
   if (!index || indexBuilding || !dirMtimes.size) return;
-  for (const [dir, m] of dirMtimes) {
-    const st = await statSafe(dir);
-    if (!st || st.mtimeMs !== m) { indexBuilding = buildIndex().finally(() => { indexBuilding = null; }); return; }
+  const changed = [];
+  const all = [...dirMtimes];
+  for (let i = 0; i < all.length; i += 32) {
+    const chunk = all.slice(i, i + 32);
+    const sts = await Promise.all(chunk.map(([dir]) => statSafe(dir)));
+    chunk.forEach(([dir, m], k) => { if (!sts[k] || sts[k].mtimeMs !== m) changed.push(dir); });
   }
+  if (!changed.length || indexBuilding) return;
+  indexBuilding = (changed.length > 300 ? buildIndex() : refreshDirs(changed))
+    .catch((e) => console.warn('[busca]', e.message)).finally(() => { indexBuilding = null; });
 }
 setInterval(() => watchDirs().catch(() => {}), parseInt(process.env.WATCH_SECONDS || '30', 10) * 1000).unref();
 // ajudantes esperando trabalho (o pedido fica aberto até ~40 s e responde assim que aparece algo)
@@ -322,7 +443,7 @@ async function probe(abs) {
   const key = `${abs}|${st.size}|${st.mtimeMs}`;
   if (probeCache.has(key)) return probeCache.get(key);
   return once('probe:' + key, async () => {
-    const buf = await run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', abs], { timeout: 30000 });
+    const buf = await probeQueue(() => run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', abs], { timeout: 30000 }));
     const j = JSON.parse(buf.toString());
     const streams = j.streams || [];
     const tag = (s, k) => (s.tags && (s.tags[k] || s.tags[k.toUpperCase()])) || '';
@@ -444,7 +565,7 @@ function videoEncodeArgs(info, h, hw, keyint) {
   } else {
     args.push('-vf', size ? `scale=${size.w}:${size.h},format=yuv420p` : 'format=yuv420p');
     args.push('-c:v', 'libx264', '-preset', X264_PRESET, '-crf', '23', '-profile:v', 'high', '-level', '4.1',
-      '-maxrate', `${maxrate}k`, '-bufsize', `${maxrate * 2}k`);
+      '-maxrate', `${maxrate}k`, '-bufsize', `${maxrate * 2}k`, '-threads', String(X264_THREADS));
   }
   if (keyint) args.push('-force_key_frames', `expr:gte(t,n_forced*${keyint})`);
   return args;
@@ -459,6 +580,29 @@ function hwInputArgs(hw) {
 }
 
 const AUDIO_ARGS = ['-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
+
+// Conversões ao vivo ao mesmo tempo (cada uma usa vários núcleos): acima disso o NAS inteiro trava.
+// Por padrão, metade dos núcleos (mín. 1, máx. 4); com GPU (VA-API) a CPU quase não trabalha, então até 4.
+// Cada conversão usa no máximo (núcleos − 1) threads: sobra sempre um núcleo para o sistema e para o app.
+const TRANSCODE_MAX = Math.max(1, parseInt(process.env.TRANSCODE_MAX || '0', 10) || (HWACCEL === 'vaapi' ? 4 : Math.min(4, Math.floor(CORES / 2)) || 1));
+const X264_THREADS = Math.max(1, CORES - 1);
+let liveTranscodes = 0; // conversões progressivas em andamento (as do HLS são contadas pelos processos ativos)
+const activeTranscodes = () => liveTranscodes + [...hlsJobs.values()].filter((j) => j.proc).length;
+const transcodeBusyMsg = 'O NAS já está convertendo outros vídeos agora. Tente de novo em instantes ou escolha a qualidade Original.';
+// Espera uma vaga por alguns segundos (ao pular no vídeo, a conversão antiga demora um instante para fechar).
+// Antes de desistir, encerra conversões do HLS que ninguém está mais pedindo.
+async function waitTranscodeSlot(res, ownJob = null) {
+  const deadline = Date.now() + 5000;
+  while (activeTranscodes() >= TRANSCODE_MAX) {
+    const now = Date.now();
+    for (const j of hlsJobs.values()) if (j.proc && j !== ownJob && now - j.lastReq > 15000) { j.proc.removeAllListeners('close'); j.proc.kill('SIGKILL'); j.proc = null; }
+    if (activeTranscodes() < TRANSCODE_MAX) break;
+    if (now > deadline) throw new HttpError(503, transcodeBusyMsg);
+    if (res && res.destroyed) return false;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return true;
+}
 
 /**
  * Stream MP4 fragmentado progressivo (remux ou transcode) a partir do tempo t.
@@ -503,13 +647,17 @@ async function serveProgressive(req, res, abs, q) {
     return a;
   };
 
+  const heavy = mode === 'transcode' && !audioOnly && req.method !== 'HEAD';
+  if (heavy && !(await waitTranscodeSlot(res))) return;
   res.writeHead(200, { 'Content-Type': audioOnly ? 'audio/mp4' : 'video/mp4', 'Cache-Control': 'no-store', 'X-Start-Time': String(L) });
   if (req.method === 'HEAD') return res.end();
 
   let proc = null; let closed = false;
+  if (heavy) liveTranscodes++;
   const start = (hw) => {
     let sent = 0; let err = '';
-    proc = spawn(FFMPEG, build(hw), { stdio: ['ignore', 'pipe', 'pipe'] });
+    // conversão: prioridade um pouco abaixo do app (nice 5); cópia simples (remux) quase não usa CPU
+    proc = heavy ? prio(FFMPEG, build(hw), 'play') : spawn(FFMPEG, build(hw), { stdio: ['ignore', 'pipe', 'pipe'] });
     proc.stdout.on('data', (d) => { sent += d.length; if (!res.write(d)) { proc.stdout.pause(); res.once('drain', () => proc && proc.stdout.resume()); } });
     proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
     proc.on('error', (e) => { console.warn('[transcode]', e.message); if (!closed) res.destroy(); });
@@ -522,7 +670,7 @@ async function serveProgressive(req, res, abs, q) {
   };
   start(mode === 'transcode' ? HWACCEL : 'none');
   activeStreams++;
-  res.on('close', () => { closed = true; activeStreams--; if (proc) proc.kill('SIGKILL'); });
+  res.on('close', () => { closed = true; activeStreams--; if (heavy) liveTranscodes--; if (proc) proc.kill('SIGKILL'); });
 }
 
 /** Tempo do keyframe imediatamente anterior a t (onde um remux com -c:v copy realmente começa). */
@@ -539,8 +687,8 @@ async function landing(abs, s) {
   let L = s;
   try {
     const ri = s > 0 ? `${(s + fs0).toFixed(3)}%+#300` : '%+#300';
-    const out = await run(FFPROBE, ['-v', 'error', '-read_intervals', ri, '-select_streams', 'v:0',
-      '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', abs], { timeout: 15000 });
+    const out = await probeQueue(() => run(FFPROBE, ['-v', 'error', '-read_intervals', ri, '-select_streams', 'v:0',
+      '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', abs], { timeout: 15000 }));
     for (const line of out.toString().split('\n')) {
       const [pts, flags] = line.split(',');
       const v = parseFloat(pts);
@@ -607,7 +755,8 @@ function hlsStartJob(job, n, hw = HWACCEL) {
     '-output_ts_offset', String(t), '-f', 'hls', '-hls_time', String(SEG), '-start_number', String(n),
     '-hls_list_size', '0', '-hls_flags', 'temp_file+independent_segments', '-hls_segment_type', 'mpegts',
     '-hls_segment_filename', path.join(job.dir, 's%05d.ts'), path.join(job.dir, 'ffmpeg.m3u8'));
-  const proc = spawn(FFMPEG, a, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = audioOnly ? spawn(FFMPEG, a, { stdio: ['ignore', 'ignore', 'pipe'] }) : prio(FFMPEG, a, 'play');
+  if (proc.stdout) proc.stdout.resume(); // saída vai para arquivos; nada a ler aqui
   let err = '';
   proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
   proc.on('error', (e) => { err += e.message; }); // ex.: ffmpeg sumiu; o 'close' em seguida marca o erro
@@ -640,12 +789,16 @@ async function hlsSegment(req, res, q) {
   const file = segPath(job, n);
   if (!(await exists(file))) {
     const running = job.proc && n >= job.start && n <= hlsLatest(job) + 4;
-    if (!running) hlsStartJob(job, n);
+    if (!running) {
+      if (!job.proc && job.info.video && !(await waitTranscodeSlot(res, job))) return;
+      hlsStartJob(job, n);
+    }
     const deadline = Date.now() + 60000;
     while (!(await exists(file))) {
       if (Date.now() > deadline) throw new HttpError(504, 'Tempo esgotado gerando segmento');
       if (!job.proc && !(await exists(file))) {
         if (job.error) throw new HttpError(500, 'Falha na conversão');
+        if (job.info.video && !(await waitTranscodeSlot(res, job))) return;
         hlsStartJob(job, n);
       }
       if (res.destroyed) return;
@@ -676,7 +829,7 @@ async function thumbnail(abs, t, width, { bg = false, hq = false } = {}) {
   const failMark = out + '.fail';
   if (await exists(failMark)) throw new HttpError(404, 'Sem miniatura');
   const queue = t === 'auto' ? thumbQueue : previewQueue;
-  if (!bg) queue.bump(key); // pedido repetido da tela: passa na frente
+  if (!bg) { queue.bump(key); if (inflight.has('thumb:' + key)) promoteBg('thumb:' + key); } // pedido repetido da tela: passa na frente (e não pausa)
   return once('thumb:' + key, () => queue(async () => {
     await fsp.mkdir(path.dirname(out), { recursive: true });
     let at = 0; let info = null;
@@ -693,7 +846,7 @@ async function thumbnail(abs, t, width, { bg = false, hq = false } = {}) {
     const fast = isImg ? [] : ['-skip_frame', 'nokey', '-noaccurate_seek'];
     let useFast = true;
     const attempt = (ss) => run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...(useFast ? fast : []), ...(ss > 0 ? ['-ss', ss.toFixed(2)] : []), '-i', abs,
-      '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${width}:-2:flags=bilinear`, '-q:v', hq ? '3' : t === 'auto' ? '4' : '7', '-y', tmp], { timeout: 30000, bg });
+      '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${width}:-2:flags=bilinear`, '-q:v', hq ? '3' : t === 'auto' ? '4' : '7', '-y', tmp], { timeout: 30000, bg, tag: 'thumb:' + key });
     try {
       await attempt(at).catch(() => {});
       if (!(await exists(tmp))) { useFast = false; await attempt(at).catch(() => {}); } // sem quadro-chave útil: modo exato
@@ -721,6 +874,7 @@ async function previewClip(abs, { bg = false } = {}) {
   const out = path.join(CACHE, 'previews', key.slice(0, 2), key + '.mp4');
   if (await exists(out)) return out;
   if (await exists(out + '.fail')) throw new HttpError(404, 'Sem prévia');
+  if (!bg && inflight.has('clip:' + key)) promoteBg('clip:' + key);
   return once('clip:' + key, () => clipQueue(async () => {
     const info = await probe(abs);
     if (!info.video) throw new HttpError(404, 'Sem vídeo');
@@ -743,7 +897,7 @@ async function previewClip(abs, { bg = false } = {}) {
     args.push('-filter_complex', filter, '-map', '[out]', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30',
       '-profile:v', 'main', '-level', '3.1', '-movflags', '+faststart', '-y', tmp);
     try {
-      await run(FFMPEG, args, { timeout: 120000, bg });
+      await run(FFMPEG, args, { timeout: 120000, bg, tag: 'clip:' + key });
       await fsp.rename(tmp, out);
       return out;
     } catch (e) {
@@ -772,6 +926,7 @@ async function storyboard(abs, { bg = false, wait = true } = {}) {
   const done = await loadJSON(meta, null);
   if (done) return done;
   if (await exists(dir + '.fail')) return { ready: false, failed: true };
+  if (!bg && inflight.has('sb:' + key)) promoteBg('sb:' + key);
   const job = once('sb:' + key, () => sbQueue(async () => {
     const info = await probe(abs);
     if (!info.video || !info.duration) throw new HttpError(404, 'Sem vídeo');
@@ -782,7 +937,7 @@ async function storyboard(abs, { bg = false, wait = true } = {}) {
     try {
       await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-skip_frame', 'nokey', '-i', abs, '-map', '0:v:0', '-an', '-sn',
         '-vf', `fps=1/${interval.toFixed(3)},scale=${SB.w}:${SB.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${SB.w}:${SB.h}:(ow-iw)/2:(oh-ih)/2,tile=${SB.cols}x${SB.rows}`,
-        '-q:v', '5', '-y', path.join(tmp, 'sb_%d.jpg')], { timeout: 15 * 60000, bg });
+        '-q:v', '5', '-y', path.join(tmp, 'sb_%d.jpg')], { timeout: 15 * 60000, bg, tag: 'sb:' + key });
       const sheets = (await fsp.readdir(tmp)).filter((n) => /^sb_\d+\.jpg$/.test(n)).length;
       if (!sheets) throw new Error('sem quadros');
       const m = { ready: true, interval, count: Math.ceil(info.duration / interval), sheets, ...SB, v: key.slice(0, 12) };
@@ -1952,7 +2107,9 @@ async function compressTick() {
   const tmp = compressTmp(abs, it.id, spec.outExt);
   it.status = 'working'; it.by = 'NAS'; it.started = Date.now(); it.pct = 0; saveCompress();
   const args = ffArgsFor(spec, abs, tmp);
-  const proc = NICE ? spawn(NICE, ['-n', '19', FFMPEG, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }) : spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  // fundo: pausa enquanto alguém assiste (comprimir no NAS ocupa CPU e disco por horas)
+  const proc = prio(FFMPEG, args, 'bg');
+  trackBg(proc);
   compressLocal = { it, proc };
   let err = '';
   proc.stdout.on('data', (d) => { const m = /out_time_(?:us|ms)=(\d+)/.exec(String(d)); if (m && it.duration) it.pct = Math.min(99, Math.round(+m[1] / 1e6 / it.duration * 100)); });
@@ -2478,7 +2635,11 @@ const server = http.createServer(async (req, res) => {
         // primeira consulta: começa a gerar e responde na hora (o player pergunta de novo depois)
         return sendJSON(res, await storyboard(abs, { wait: false }).catch(() => ({ ready: false, failed: true })));
       }
-      case '/api/pregen': return sendJSON(res, { enabled: pregen.enabled, mode: PREGEN, running: pregen.running, total: pregen.total, done: pregen.done, current: pregen.current });
+      case '/api/pregen': return sendJSON(res, { enabled: pregen.enabled, mode: PREGEN, running: pregen.running, total: pregen.total, done: pregen.done, current: pregen.current, paused: pregen.running && isBusy() });
+      case '/api/load': {
+        const [l1] = os.loadavg();
+        return sendJSON(res, { cores: CORES, load: +l1.toFixed(2), transcodes: activeTranscodes(), transcodeMax: TRANSCODE_MAX, background: bgProcs.size, backgroundPaused: bgPaused, memFree: memAvailable() });
+      }
       case '/api/thumb': {
         if (!THUMBNAILS && !q.get('t')) throw new HttpError(404, 'Miniaturas desativadas');
         const abs = resolveSafe(q.get('path'));
@@ -2740,9 +2901,21 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// conexões: cabeçalhos em até 20 s (conexões penduradas não acumulam); sem limite para o corpo, porque vídeos e o
+// "esperar trabalho" do ajudante do PC ficam abertos por muito tempo de propósito
+server.headersTimeout = 20000;
+server.requestTimeout = 0;
+server.keepAliveTimeout = 65000;
+server.on('clientError', (e, sock) => { if (sock.writable && !sock.destroyed) sock.end('HTTP/1.1 400 Bad Request\r\n\r\n'); else sock.destroy(); });
+
+// um erro inesperado num pedido não pode derrubar o servidor inteiro (cortaria todos os vídeos tocando)
+process.on('unhandledRejection', (e) => console.error('[erro não tratado]', e && e.stack ? e.stack : e));
+process.on('uncaughtException', (e) => console.error('[exceção não tratada]', e && e.stack ? e.stack : e));
+
 startEngine();
 server.listen(PORT, () => {
   console.log(`Zima Video em http://0.0.0.0:${PORT}  (mídia: ${ROOT}, cache: ${CACHE}, hwaccel: ${HWACCEL})`);
+  console.log(`Recursos: ${CORES} núcleo(s) · até ${TRANSCODE_MAX} conversão(ões) ao mesmo tempo · ${X264_THREADS} thread(s) por conversão · prioridade de disco de fundo: ${IONICE ? 'ociosa' : 'indisponível'}`);
   getIndex().catch((e) => console.warn('[busca] falha ao indexar:', e.message));
   loadTags().catch(() => {}); loadLabels().catch(() => {});
   loadViews().catch(() => {});
@@ -2752,5 +2925,6 @@ server.listen(PORT, () => {
 
 process.on('SIGTERM', () => {
   for (const job of hlsJobs.values()) if (job.proc) job.proc.kill('SIGKILL');
+  for (const b of bgProcs) { try { b.proc.kill('SIGKILL'); } catch { /* ignore */ } }
   process.exit(0);
 });
