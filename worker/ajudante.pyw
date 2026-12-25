@@ -108,19 +108,23 @@ DEFAULTS = {
 
 # ---------------------------------------------------------------- cores (claro, escuro)
 ACCENTS = {  # (claro, escuro) — igual ao app web: mais escuro no claro para contraste sobre branco, mais vivo no escuro
-    'Roxo': ('#7c3aed', '#8b5cf6'), 'Azul': ('#1f4dff', '#4c6fff'),
+    'Roxo': ('#6a48f0', '#7c5cff'), 'Azul': ('#1f5eff', '#3f7bff'),
 }
 ACCENT_HOVER = {
-    'Roxo': ('#6d28d9', '#7c3aed'), 'Azul': ('#1a3fd6', '#3b5ef5'),
+    'Roxo': ('#5837db', '#6a48f0'), 'Azul': ('#184fdc', '#2f68e8'),
 }
-# visual vidro do app: escuro preto puro, claro azulado
-BG = ('#f3f5fb', '#000000')
-SIDE = ('#ffffff', '#0e0e11')
-CARD = ('#ffffff', '#131317')
-CARD2 = ('#eceef6', '#1e1e25')
-BORDER = ('#e2e6f0', '#24242d')
-TEXT = ('#10142b', '#f2f2f5')
-MUTED = ('#636a86', '#9b9bab')
+SEG_LIGHT = {'Roxo': '#cfc4ff', 'Azul': '#bcd2ff'}  # opção escolhida no tema claro (o texto é escuro)
+ACCENT_SOFT = {  # ícones e item escolhido no menu
+    'Roxo': ('#6a48f0', '#a18bff'), 'Azul': ('#1f5eff', '#7fa8ff'),
+}
+# visual original do app: cinza-escuro liso ou claro neutro
+BG = ('#ffffff', '#0f0f10')
+SIDE = ('#ffffff', '#0f0f10')
+CARD = ('#f1f1f4', '#1c1c1f')
+CARD2 = ('#e5e5ea', '#2a2a2f')
+BORDER = ('#dcdce2', '#2a2a2f')
+TEXT = ('#18181b', '#f1f1f3')
+MUTED = ('#65656f', '#a3a3ab')
 GREEN, BLUE, RED, AMBER, GRAY, PINK, VIOLET, TEAL = '#22c55e', '#3b82f6', '#ef4444', '#f59e0b', '#8c93a8', '#ec4899', '#8b5cf6', '#14b8a6'
 STATE_STYLE = {
     'starting': ('Iniciando…', GRAY, 'idle'), 'working': ('Analisando rostos', GREEN, 'working'),
@@ -392,7 +396,7 @@ class App:
         return cache[key]
 
     def card(self, parent, **kw):
-        return ctk.CTkFrame(parent, fg_color=CARD, corner_radius=20, border_width=1, border_color=BORDER, **kw)
+        return ctk.CTkFrame(parent, fg_color=CARD, corner_radius=12, **kw)
 
     def label(self, parent, text='', size=13, weight='normal', color=TEXT, **kw):
         return ctk.CTkLabel(parent, text=text, font=self.font(size, weight), text_color=color, anchor='w', justify='left', **kw)
@@ -404,7 +408,8 @@ class App:
 
     def seg(self, parent, values, command, **kw):
         return Seg(parent, values=values, command=command, font=self.font(12, 'bold'), height=32,
-                   selected_color=self.ac, selected_hover_color=self.ac_hover, fg_color=CARD2,
+                   selected_color=(SEG_LIGHT[self.cfg['accent']], self.ac[1]),
+                   selected_hover_color=(SEG_LIGHT[self.cfg['accent']], self.ac_hover[1]), fg_color=CARD2,
                    unselected_color=CARD2, unselected_hover_color=BORDER, text_color=TEXT, **kw)
 
     def switch(self, parent, text, var, command=None):
@@ -438,21 +443,23 @@ class App:
             im = make(); cache[key] = ctk.CTkImage(im, im, size=(size, size))
         return cache[key]
 
-    def gimg(self, icon, size=40, under=CARD):
-        """Ícone de vidro (igual ao app): círculo na cor de destaque atrás e vidro fosco na frente, um para cada tema."""
-        acc_lt, acc_dk = self.ac
-        key = ('glass', icon, acc_lt, acc_dk, size, under)
+    def gimg(self, icon, size=40, on=False):
+        """Ícone chapado (igual ao app), um para cada tema: pequeno = só o desenho; grande = sobre um quadradinho liso."""
+        ac2 = ACCENT_SOFT[self.cfg['accent']]
+        key = ('flat', icon, ac2, size, on)
         cache = self.__dict__.setdefault('_imgs', {})
         if key not in cache:
             rgb = lambda c: tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))  # noqa: E731
-            lt = icone.badge(icon, rgb(acc_lt), size * 2, rgb(under[0]), dark=False)
-            dk = icone.badge(icon, rgb(acc_dk), size * 2, rgb(under[1]), dark=True)
+            if size <= 24:
+                lt, dk = (icone.glyph(icon, rgb(c), size * 2) for c in (ac2 if on else MUTED))
+            else:
+                lt, dk = (icone.badge(icon, rgb(c), size * 2, rgb(t)) for c, t in zip(ac2, CARD2))
             cache[key] = ctk.CTkImage(lt, dk, size=(size, size))
         return cache[key]
 
     def badge(self, parent, icon, color=None, size=40, under=CARD):
-        """Ícone de vidro num rótulo (a cor de destaque vale para todos, como no app)."""
-        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent', image=self.gimg(icon, size, under))
+        """Ícone chapado num rótulo (a cor de destaque vale para todos, como no app)."""
+        return ctk.CTkLabel(parent, text='', width=size, height=size, fg_color='transparent', image=self.gimg(icon, size))
 
     def dot_img(self, color, size=12):
         rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
@@ -473,8 +480,8 @@ class App:
         self.show_page(self.page)
 
     def build_sidebar(self):
-        sb = ctk.CTkFrame(self.shell, fg_color=SIDE, corner_radius=20, width=230, border_width=1, border_color=BORDER)
-        sb.grid(row=0, column=0, sticky='nsw', padx=(12, 0), pady=12); sb.grid_propagate(False); sb.pack_propagate(False)
+        sb = ctk.CTkFrame(self.shell, fg_color=SIDE, corner_radius=0, width=230)
+        sb.grid(row=0, column=0, sticky='nsw'); sb.grid_propagate(False); sb.pack_propagate(False)
         logo = ctk.CTkFrame(sb, fg_color='transparent'); logo.pack(fill='x', padx=16, pady=(18, 16))
         im = icone.make_icon(96, accent=self.ac_rgb())
         ctk.CTkLabel(logo, text='', image=ctk.CTkImage(im, im, size=(42, 42))).pack(side='left')
@@ -484,8 +491,8 @@ class App:
         self.nav = {}
         for key, text, icon in (('painel', 'Painel', 'home'), ('historico', 'Histórico', 'history'), ('atividade', 'Atividade', 'log'),
                                 ('config', 'Configurações', 'settings'), ('aparencia', 'Aparência', 'palette')):
-            b = ctk.CTkButton(sb, text='  ' + text, anchor='w', height=44, corner_radius=14, font=self.font(14),
-                              fg_color='transparent', hover_color=CARD2, text_color=TEXT, image=self.gimg(icon, 24, SIDE),
+            b = ctk.CTkButton(sb, text='  ' + text, anchor='w', height=44, corner_radius=10, font=self.font(14),
+                              fg_color='transparent', hover_color=CARD2, text_color=TEXT, image=self.gimg(icon, 20),
                               command=lambda k=key: self.show_page(k))
             b.pack(fill='x', padx=10, pady=2)
             self.nav[key] = b
@@ -510,8 +517,8 @@ class App:
         for k, b in self.nav.items():
             on = k == key
             ico = {'painel': 'home', 'historico': 'history', 'atividade': 'log', 'config': 'settings', 'aparencia': 'palette'}[k]
-            b.configure(fg_color=CARD2 if on else 'transparent', text_color=self.ac if on else TEXT, font=self.font(14, 'bold' if on else 'normal'),
-                        image=self.gimg(ico, 24, CARD2 if on else SIDE))
+            b.configure(fg_color=CARD2 if on else 'transparent', text_color=TEXT, font=self.font(14, 'bold' if on else 'normal'),
+                        image=self.gimg(ico, 20, on))
 
     def page_frame(self, title, subtitle=''):
         page = ctk.CTkScrollableFrame(self.content, fg_color='transparent', corner_radius=0,
@@ -583,7 +590,7 @@ class App:
             cell = ctk.CTkFrame(g, fg_color=CARD2, corner_radius=12)
             cell.grid(row=i // 2, column=i % 2, sticky='nsew', padx=(0 if i % 2 == 0 else 6, 6 if i % 2 == 0 else 0), pady=(0, 10))
             top = ctk.CTkFrame(cell, fg_color='transparent'); top.pack(fill='x', padx=12, pady=(10, 4))
-            ctk.CTkLabel(top, text='', image=self.gimg(icon, 20, CARD2)).pack(side='left', padx=(0, 8))
+            ctk.CTkLabel(top, text='', image=self.gimg(icon, 20)).pack(side='left', padx=(0, 8))
             self.label(top, label, 12, 'bold').pack(side='left')
             val = self.label(top, '—', 12, 'bold', color=color); val.pack(side='right')
             b = self.bar(cell, color, 8); b.pack(fill='x', padx=12)

@@ -57,16 +57,15 @@ const prefs = Object.assign({
 }, store.get('prefs', {}));
 const savePrefs = () => store.set('prefs', prefs);
 
-// visual "vidro": modo escuro (preto) ou claro, com destaque roxo ou azul. Os ícones são de vidro:
-// uma forma sólida na cor de destaque atrás e uma de vidro fosco na frente (símbolos em index.html, cores via --g-*).
+// visual original: cinza-escuro liso ou claro, ícones chapados, destaque roxo (o de sempre) ou azul
 const THEMES = {
-  dark: { label: 'Escuro', meta: '#000000' },
-  light: { label: 'Claro', meta: '#f3f5fb' },
-  system: { label: 'Automático', meta: '#000000' },
+  dark: { label: 'Escuro', meta: '#0f0f10' },
+  light: { label: 'Claro', meta: '#ffffff' },
+  system: { label: 'Automático', meta: '#0f0f10' },
 };
 const ACCENTS = {
-  purple: { label: 'Roxo', light: ['#7c3aed', '#7c3aed'], dark: ['#8b5cf6', '#a78bfa'], ring: '#c4a8ff' },
-  blue: { label: 'Azul', light: ['#1f4dff', '#1f4dff'], dark: ['#4c6fff', '#7b93ff'], ring: '#8fa8ff' },
+  purple: { label: 'Roxo', light: ['#6a48f0', '#6a48f0'], dark: ['#7c5cff', '#a18bff'] },
+  blue: { label: 'Azul', light: ['#1f5eff', '#1f5eff'], dark: ['#3f7bff', '#7fa8ff'] },
 };
 const sysLightMQ = matchMedia('(prefers-color-scheme: light)');
 const deskMQ = matchMedia('(min-width: 1000px)');
@@ -86,7 +85,6 @@ function applyAppearance() {
   rs.setProperty('--accent-2', c2);
   rs.setProperty('--accent-fg', '#ffffff');
   rs.setProperty('--accent-soft', `color-mix(in srgb, ${c} ${th === 'light' ? 10 : 18}%, transparent)`);
-  rs.setProperty('--ring-2', ac.ring);
   const mt = document.querySelector('meta[name="theme-color"]');
   if (mt) mt.content = THEMES[th].meta;
 }
@@ -1280,7 +1278,7 @@ const Morph = {
     stage.style.transformOrigin = '0 0';
     stage.style.transform = `translate(${(to.left - from.left) * p}px, ${(to.top - from.top) * p}px) scale(${sx}, ${sy})`;
     stage.style.borderRadius = `${10 * p}px`;
-    const bgRgb = document.documentElement.dataset.theme === 'light' ? '243,245,251' : '0,0,0';
+    const bgRgb = document.documentElement.dataset.theme === 'light' ? '255,255,255' : '15,15,16';
     player.style.backgroundColor = `rgba(${bgRgb},${(1 - p).toFixed(3)})`;
     const o = String(Math.max(0, 1 - p * 3.5)); const tr = p ? `translateY(${(p * 120).toFixed(1)}px)` : '';
     for (const part of this.detailParts()) { part.style.opacity = o; part.style.transform = tr; }
