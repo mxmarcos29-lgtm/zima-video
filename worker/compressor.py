@@ -151,6 +151,7 @@ class Compressor:
         self._wake = threading.Event()
         self.proc = None
         self.current = None
+        self.hold = False   # esperando para atualizar o ajudante: termina o vídeo atual e não começa outro
         self.done = 0; self.saved = 0; self.failed = 0; self.skipped = 0
 
     # --- controle
@@ -303,7 +304,7 @@ class Compressor:
                         self.say(f'Compressão {c.upper()}: ' + (f'pela {x["label"]}' if x['enc'] else f'indisponível ({x["error"]})'))
                 except Exception:
                     pass
-            if not self.allowed():
+            if self.hold or not self.allowed():
                 self._sleep(5); continue
             try:
                 job = self._api('GET', '/api/worker/compress-job', timeout=(10, 120))

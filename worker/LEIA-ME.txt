@@ -19,7 +19,11 @@ ANALISE v2 (esta versao)
  - E mais trabalho por video (cerca de 2 a 3x), mas o reconhecimento fica bem mais confiavel.
  - Os videos analisados pela versao antiga sao refeitos sozinhos, depois dos novos.
 
-ATUALIZAR (ja tinha uma versao anterior)
+ATUALIZAR
+ - O ajudante se atualiza sozinho: quando o app do NAS e atualizado, ele baixa a versao nova do NAS e reabre
+   (espera terminar a compressao e voce sair da janela). Se a versao nova nao abrir, volta para a anterior.
+   Para ligar, desligar ou procurar na hora: Configuracoes > Atualizacoes.
+ - Versoes antigas, que ainda nao tem isso, precisam ser atualizadas a mao uma ultima vez:
  - Extraia o .zip novo POR CIMA da pasta antiga e rode "instalar.bat" de novo.
    A configuracao (endereco e codigo) e os modelos ja baixados continuam.
 

@@ -147,6 +147,8 @@ def glyph(name, color=(255, 255, 255), size=48):
     elif name == 'open':
         d.rounded_rectangle([18, 30, 98, 110], radius=12, outline=c, width=w)
         line([(60, 68), (108, 20)]); line([(78, 20), (108, 20), (108, 50)])
+    elif name == 'download':
+        line([(64, 16), (64, 80)]); line([(38, 56), (64, 82), (90, 56)]); line([(22, 108), (106, 108)])
     elif name == 'bolt':
         d.polygon([(72, 10), (28, 72), (60, 72), (52, 118), (100, 52), (66, 52)], fill=c)
     elif name == 'check':

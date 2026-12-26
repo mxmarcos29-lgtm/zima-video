@@ -73,6 +73,12 @@ def _ensure_ctk():
         return False
 
 
+import atualizador as upd  # noqa: E402  (só usa a biblioteca padrão: funciona mesmo se o resto estiver quebrado)
+
+if __name__ == '__main__' and upd.recover():   # o PC desligou no meio de uma atualização: já voltou a versão anterior
+    upd.launch(sys.argv[1:])
+    sys.exit(0)
+
 if __name__ == '__main__' and not _ensure_ctk():
     sys.exit(1)
 
@@ -95,6 +101,7 @@ DEFAULTS = {
     'pause_fullscreen': True,
     'pause_battery': True,
     'close_to_tray': True,
+    'auto_update': True,       # baixar e instalar sozinho a versão nova que vem com o app
     'compress': True,          # comprimir os vídeos pedidos no app (nos níveis Médio e Máximo)
     'compress_gpu': True,      # usar a placa de vídeo para comprimir (bem mais rápido)
     # horário silencioso: no máximo este nível nesse intervalo (ex.: de noite, PC no quarto)
@@ -320,6 +327,8 @@ class App:
         self.hist_filter = 'Tudo'
         self._loading = True
         self._notified = {}
+        self.upd = {'stage': 'idle', 'msg': ''}  # atualização: idle | checking | available | downloading | ready | current | error
+        self.restart = None                     # argumentos para reabrir na versão nova (None = fechar de verdade)
 
         ctk.set_appearance_mode({'dark': 'dark', 'light': 'light'}.get(self.cfg['theme'], 'system'))
         ctk.set_widget_scaling(float(self.cfg.get('scale') or 1.0))
@@ -340,6 +349,7 @@ class App:
             root.withdraw()
         self.root.after(200, self.poll)
         self.root.after(500, self.policy_tick)
+        self.root.after(3000, self.upd_started)
         if IS_WIN and not self.cfg.get('icon_fixed'):
             self.cfg['icon_fixed'] = 1; self.save()
             threading.Thread(target=fix_link_icons, daemon=True).start()
@@ -508,6 +518,7 @@ class App:
                                        fg_color=self.ac, hover_color=self.ac_hover, text_color='#ffffff', image=self.img('pause', '#ffffff', 16))
         self.btn_pause.pack(fill='x', pady=(0, 6))
         self.button(bottom, 'Abrir o Zima Video', self.open_web, icon='open').pack(fill='x')
+        self.btn_upd = self.button(bottom, 'Atualizar o ajudante', self.upd_now, icon='download')   # só aparece quando há versão nova
 
     def show_page(self, key):
         self.page = key
@@ -750,6 +761,17 @@ class App:
         self.button(r, 'Alterar conexão…', self.connection_dialog, primary=True, icon='server').pack(side='left')
         self.button(r, 'Abrir o Zima Video', self.open_web, icon='open').pack(side='left', padx=8)
 
+        # --- atualizações
+        b = self.section(p, 'Atualizações', 'download', TEAL)
+        self.v_upd = tk.BooleanVar()
+        self.switch(b, 'Baixar e instalar sozinho as versões novas', self.v_upd).pack(anchor='w', pady=(0, 6))
+        self.label(b, 'A versão nova vem do seu Zima Video, sempre que o app do NAS é atualizado. O ajudante espera terminar a compressão '
+                      'e você não estar usando a janela, e então reabre sozinho. A configuração e o histórico continuam.',
+                   12, color=MUTED, wraplength=680).pack(fill='x', pady=(0, 8))
+        self.upd_txt = self.label(b, '', 13, wraplength=680); self.upd_txt.pack(fill='x', pady=(0, 10))
+        self.upd_btn = self.button(b, 'Procurar atualização', self.upd_now, icon='download'); self.upd_btn.pack(anchor='w')
+        self.upd_render()
+
         # --- Windows
         b = self.section(p, 'Windows', 'settings', GRAY)
         self.v_startup = tk.BooleanVar(value=IS_WIN and os.path.exists(startup_link()))
@@ -817,7 +839,7 @@ class App:
         self.frames_seg.set(str(c['frames']) if c.get('frames') else 'Automático')
         self.par.set(int(c.get('parallel') or 8)); self.par_val.configure(text=str(int(c.get('parallel') or 8)))
         self.v_hwdec.set(bool(c.get('hwdec', True)))
-        self.v_tray.set(bool(c['close_to_tray']))
+        self.v_tray.set(bool(c['close_to_tray'])); self.v_upd.set(bool(c['auto_update']))
         self.v_comp.set(bool(c['compress'])); self.v_compgpu.set(bool(c['compress_gpu']))
         self.show_mode()
         self.render_connection()
@@ -851,6 +873,9 @@ class App:
         elif self.helper and c['hwdec'] and self.helper.hwdec_fail < 3:
             self.helper.hwdec = True
         c['close_to_tray'] = bool(self.v_tray.get())
+        if bool(self.v_upd.get()) != bool(c.get('auto_update')):
+            c['auto_update'] = bool(self.v_upd.get())
+            if c['auto_update']: self.upd_check()
         c['compress'] = bool(self.v_comp.get()); c['compress_gpu'] = bool(self.v_compgpu.get())
         for k, v in getattr(self, 'v_n', {}).items():
             c[k] = bool(v.get())
@@ -1022,6 +1047,9 @@ class App:
             self.render_state()
         elif kind == 'device':
             self.device = data; self.render_state(); self.render_connection()
+        elif kind == 'upd':
+            self.upd = data; self.upd_render()
+            if data['stage'] == 'ready': self.upd_try()
         elif kind == 'cmd' and data in ('show', 'toggle_pause', 'quit'):
             getattr(self, data)()
         elif kind == 'pick':  # escolhido no menu da bandeja
@@ -1334,6 +1362,111 @@ class App:
     def open_web(self):
         if self.cfg.get('server'): webbrowser.open(self.cfg['server'])
 
+    # ================================================================ atualização (atualizador.py)
+    def upd_started(self):
+        """A janela abriu e está respondendo: confirma a versão nova (senão a anterior voltaria sozinha)."""
+        st = upd.read_state(); v = upd.confirm()
+        if v:
+            self.add_log(time.strftime('%H:%M:%S ') + f'✓ Ajudante atualizado (versão {v})')
+            self.tray_msg('Ajudante atualizado para a versão nova.')
+        elif st.get('error'):
+            self.add_log(time.strftime('%H:%M:%S ') + f'✗ A atualização não funcionou ({st["error"]}). Voltei para a versão anterior.')
+            self.tray_msg('A atualização não funcionou. Voltei para a versão anterior.')
+            upd.write_state(error='')
+        self.root.after(15000, self.upd_loop)
+
+    def upd_loop(self):
+        self.upd_check()
+        self.root.after(30 * 60000, self.upd_loop)
+
+    def tray_msg(self, msg):
+        try: self.tray.notify(msg, APP)
+        except Exception: pass
+
+    def upd_check(self, manual=False):
+        """Procura (e baixa, se for para instalar) numa thread: a janela não congela."""
+        if self.upd['stage'] in ('checking', 'downloading', 'ready') or not self.cfg.get('server') or not self.cfg.get('token'):
+            return
+        self.upd = {'stage': 'checking', 'msg': 'Procurando versão nova…'}; self.upd_render()
+        auto = bool(self.cfg.get('auto_update'))
+
+        def say(stage, msg, **kw):
+            self.q.put(('upd', dict(kw, stage=stage, msg=msg)))
+
+        def work():
+            try:
+                man = zw.api(self.cfg, 'GET', '/api/worker/version', timeout=30)
+                n = upd.changed(man)
+                if not n:
+                    return say('current', f'Você está com a versão mais nova ({man["version"]}).')
+                if not manual and upd.read_state().get('bad') == man['version']:
+                    return say('available', 'Há uma versão nova, mas ela não abriu neste PC da última vez. Você pode tentar de novo.')
+                if not manual and not auto:
+                    return say('available', 'Há uma versão nova do ajudante.')
+                say('downloading', 'Baixando a versão nova…')
+                r = zw.SESSION.get(self.cfg['server'] + '/api/worker/update.zip', headers={'Authorization': 'Bearer ' + self.cfg['token']}, timeout=120)
+                if r.status_code != 200:
+                    raise RuntimeError(f'o NAS respondeu {r.status_code}')
+                upd.stage(man, r.content)
+                upd.install_requirements()
+                say('ready', 'Versão nova baixada.', man=man, manual=manual)
+            except Exception as e:
+                old = str(e).startswith('404')
+                say('error', 'O app do NAS ainda não entrega atualizações: atualize o Zima Video no ZimaOS.' if old else f'Não consegui atualizar: {e}'[:300])
+        threading.Thread(target=work, daemon=True).start()
+
+    def upd_wait(self):
+        """Por que ainda não é uma boa hora para reabrir (vazio = pode)."""
+        if self.comp and self.comp.current:
+            return 'Versão nova baixada. Instala quando o vídeo que está sendo comprimido terminar.'
+        if self.upd.get('manual'):
+            return ''
+        if self.root.state() == 'normal' and idle_seconds() < 120 and self.root.focus_displayof() is not None:
+            return 'Versão nova baixada. Instala sozinha quando você sair desta janela.'
+        return ''
+
+    def upd_try(self):
+        if self.upd['stage'] != 'ready':
+            return
+        if self.comp: self.comp.hold = True
+        try: wait = self.upd_wait()
+        except Exception: wait = 'Instala daqui a pouco.'
+        if wait:
+            if self.upd['msg'] != wait:
+                self.upd['msg'] = wait; self.upd_render()
+            self.root.after(5000, self.upd_try)
+            return
+        self.upd_install()
+
+    def upd_install(self):
+        try:
+            upd.apply(self.upd['man'])
+        except Exception as e:
+            self.upd = {'stage': 'error', 'msg': f'Não consegui trocar os arquivos: {e}'[:300]}; self.upd_render()
+            if self.comp: self.comp.hold = False
+            return
+        self.restart = [] if self.root.state() == 'normal' else ['--bandeja']
+        self.quit()
+
+    def upd_now(self):
+        if self.upd['stage'] == 'ready':
+            if self.comp and self.comp.current and not messagebox.askyesno(
+                    APP, 'Um vídeo está sendo comprimido agora e vai recomeçar do início depois da atualização.\n\nAtualizar mesmo assim?'):
+                return
+            self.upd_install()
+        else:
+            self.upd_check(manual=True)
+
+    def upd_render(self):
+        s = self.upd['stage']
+        self.upd_txt.configure(text=self.upd['msg'] or 'Procura sozinho a cada 30 minutos.', text_color=RED if s == 'error' else TEXT)
+        self.upd_btn.configure(text='Atualizar agora' if s in ('available', 'ready') else 'Procurar atualização',
+                               state='disabled' if s in ('checking', 'downloading') else 'normal')
+        if s in ('available', 'ready'):
+            self.btn_upd.pack(fill='x', pady=(6, 0))
+        else:
+            self.btn_upd.pack_forget()
+
     # ================================================================ conexão
     def connection_dialog(self, first=False):
         d = ctk.CTkToplevel(self.root); d.title('Conectar ao Zima Video'); d.transient(self.root); d.resizable(False, False)
@@ -1462,12 +1595,20 @@ class App:
         self.root.destroy()
 
 
-def single_instance(app_queue_holder):
-    """Só uma cópia por vez: se já houver uma aberta, pede para ela aparecer e sai."""
-    try:
+def single_instance(app_queue_holder, wait=0):
+    """Só uma cópia por vez: se já houver uma aberta, pede para ela aparecer e sai.
+    wait: segundos esperando a versão antiga fechar (logo depois de uma atualização)."""
+    end = time.time() + wait
+    while True:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.bind(('127.0.0.1', SINGLE_PORT)); srv.listen(2)
-    except OSError:
+        try:
+            srv.bind(('127.0.0.1', SINGLE_PORT)); srv.listen(2)
+            break
+        except OSError:
+            srv.close()
+        if time.time() < end:
+            time.sleep(0.5)
+            continue
         try:
             with socket.create_connection(('127.0.0.1', SINGLE_PORT), timeout=2) as c:
                 c.sendall(b'show')
@@ -1482,6 +1623,8 @@ def single_instance(app_queue_holder):
                 if data == b'show' and app_queue_holder:
                     app_queue_holder[0].q.put(('cmd', 'show'))
             except Exception:
+                if srv.fileno() < 0:
+                    return
                 time.sleep(1)
     threading.Thread(target=loop, daemon=True).start()
     return srv
@@ -1489,7 +1632,8 @@ def single_instance(app_queue_holder):
 
 def main():
     holder = []
-    if single_instance(holder) is None:
+    srv = single_instance(holder, wait=30 if '--atualizado' in sys.argv else 0)
+    if srv is None:
         return
     set_app_id()   # antes de abrir a janela: a barra de tarefas usa o ícone do ajudante, não o do Python
     try: icone.ensure_ico()
@@ -1498,6 +1642,12 @@ def main():
     app = App(root, start_hidden='--bandeja' in sys.argv)
     holder.append(app)
     root.mainloop()
+    if app.restart is not None:   # atualizou: libera a porta, abre a versão nova e só sai quando ela confirmar
+        for f in (lambda: srv.shutdown(socket.SHUT_RDWR), srv.close):
+            try: f()
+            except OSError: pass
+        upd.launch_and_watch(app.restart)
+        os._exit(0)
 
 
 if __name__ == '__main__':

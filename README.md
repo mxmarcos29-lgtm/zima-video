@@ -107,7 +107,7 @@ Inspirado no que o Apple Fotos e o Google Fotos descrevem publicamente, adaptado
 
 ### Instalar o ajudante no Windows
 1. No app: Pessoas → **Conectar ajudante** → *Baixar o ajudante (.zip)*.
-2. Extraia num lugar fixo e abra `instalar.bat` (instala o Python 3.12 e os componentes, cria o atalho **Zima Video Ajudante** e abre o programa; os modelos ~290 MB são baixados na primeira vez). Para atualizar, extraia o .zip novo por cima e rode o `instalar.bat` de novo.
+2. Extraia num lugar fixo e abra `instalar.bat` (instala o Python 3.12 e os componentes, cria o atalho **Zima Video Ajudante** e abre o programa; os modelos ~290 MB são baixados na primeira vez). Depois disso ele se atualiza sozinho: confere a cada 30 minutos se o app do NAS traz uma versão nova, baixa do próprio NAS, espera a compressão terminar e reabre (se a versão nova não abrir, volta para a anterior). Dá para desligar em *Configurações → Atualizações*. Versões antigas sem essa opção: extraia o .zip novo por cima e rode o `instalar.bat` de novo, uma última vez.
 3. Na janela do ajudante, informe o endereço e o código gerado no app.
 
 **Quanto do PC ele usa** (na janela do ajudante):

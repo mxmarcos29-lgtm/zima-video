@@ -2,7 +2,7 @@
 // Rodar com:  npm test   (ou  node --test test/)
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -296,4 +296,19 @@ test('resposta grande vai comprimida (gzip) e chega inteira', async () => {
 test('carga do NAS: informa núcleos e limite de conversões', async () => {
   const j = JSON.parse((await req('/api/load')).body);
   assert.ok(j.cores >= 1 && j.transcodeMax >= 1 && j.transcodes === 0);
+});
+
+test('atualização do ajudante: pede o código, e o pacote bate com a lista de arquivos', async () => {
+  assert.equal((await req('/api/worker/version', { auth: false })).status, 401);
+  assert.equal((await req('/api/worker/update.zip', { auth: false })).status, 401);
+  const adm = await req('/api/admin/login', { body: { password: 'adm' } });
+  const cookie = [].concat(adm.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
+  const { token } = JSON.parse((await req('/api/people/worker-token', { headers: { cookie }, body: { name: 'atualiza' } })).body);
+  const man = JSON.parse((await req('/api/worker/version', { auth: false, headers: { authorization: 'Bearer ' + token } })).body);
+  assert.match(man.version, /^[0-9a-f]{12}$/);
+  assert.ok(man.files['ajudante.pyw'] && man.files['atualizador.py'] && !Object.keys(man.files).some((n) => n.endsWith('.json')));
+  // o atualizador de verdade (Python) baixa, confere, troca e volta atrás numa pasta temporária
+  const py = spawnSync('python3', [path.join(__dirname, 'atualizador_teste.py'), `http://127.0.0.1:${PORT}`, token], { encoding: 'utf8' });
+  if (py.error) return; // sem Python nesta máquina
+  assert.equal(py.status, 0, py.stdout + py.stderr);
 });

@@ -638,7 +638,7 @@ const People = (() => {
       const steps = el('ol', 'pp-steps');
       steps.innerHTML = `
         <li><a class="btn" href="/api/people/worker.zip" download>${icon('download')}Baixar o ajudante (.zip)</a></li>
-        <li>Extraia a pasta num lugar fixo e abra <b>instalar.bat</b> (instala o Python e os componentes, cria o atalho <b>Zima Video Ajudante</b> e abre o programa). Já tinha uma versão? Extraia por cima e rode o instalar.bat de novo.</li>
+        <li>Extraia a pasta num lugar fixo e abra <b>instalar.bat</b> (instala o Python e os componentes, cria o atalho <b>Zima Video Ajudante</b> e abre o programa). Já tinha uma versão antiga? Extraia por cima e rode o instalar.bat de novo (daí em diante ele se atualiza sozinho).</li>
         <li>Na janela do ajudante, informe o endereço e o código abaixo.</li>
         <li>Na janela você escolhe quanto do PC ele pode usar — no modo <b>Automático</b> ele usa pouco enquanto você está no PC e o máximo quando o PC fica parado. Fechando a janela, ele continua na bandeja (perto do relógio).</li>`;
       b.appendChild(steps);

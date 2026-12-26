@@ -2318,14 +2318,26 @@ async function peopleStatus() {
 }
 
 // ---- download do ajudante: a pasta worker/ compactada num .zip (sem dependências)
-async function sendWorkerZip(res) {
+async function workerPackage() {
   const dir = path.join(__dirname, 'worker');
-  const names = (await fsp.readdir(dir)).filter((n) => !n.startsWith('.') && !n.startsWith('__') && /\.(py|pyw|txt|bat|md|json)$/.test(n));
-  const parts = []; const central = []; let offset = 0;
-  const dosTime = (() => { const d = new Date(); return { t: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), d: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() }; })();
-  for (const n of names) {
+  const names = (await fsp.readdir(dir)).filter((n) => /^[A-Za-z0-9-][A-Za-z0-9_-]*\.(py|pyw|txt|bat|md)$/.test(n)).sort();
+  return Promise.all(names.map(async (n) => {
     let data = await fsp.readFile(path.join(dir, n));
     if (n.endsWith('.bat')) data = Buffer.from(data.toString('utf8').replace(/\r?\n/g, '\r\n')); // .bat precisa de CRLF no Windows
+    return { name: n, data };
+  }));
+}
+// o ajudante compara com os arquivos dele para saber se há atualização (worker/atualizador.py)
+async function workerManifest() {
+  const files = {};
+  for (const f of await workerPackage()) files[f.name] = crypto.createHash('sha256').update(f.data).digest('hex');
+  return { version: crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12), files };
+}
+async function sendWorkerZip(res) {
+  const pkg = await workerPackage();
+  const parts = []; const central = []; let offset = 0;
+  const dosTime = (() => { const d = new Date(); return { t: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), d: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() }; })();
+  for (const { name: n, data } of pkg) {
     const crc = zlib.crc32(data); const comp = zlib.deflateRawSync(data);
     const name = Buffer.from('ZimaVideo-Ajudante/' + n);
     const h = Buffer.alloc(30);
@@ -2343,7 +2355,7 @@ async function sendWorkerZip(res) {
   }
   const cd = Buffer.concat(central);
   const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(names.length, 8); end.writeUInt16LE(names.length, 10);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(pkg.length, 8); end.writeUInt16LE(pkg.length, 10);
   end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
   const zip = Buffer.concat([...parts, cd, end]);
   res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Content-Disposition': 'attachment; filename="ZimaVideo-Ajudante.zip"', 'Cache-Control': 'no-store' });
@@ -2808,6 +2820,8 @@ const server = http.createServer(async (req, res) => {
       }
       // ---- ajudante (PC)
       case '/api/worker/hello': { const t = await requireWorker(req); return sendJSON(res, { ok: true, name: t.name }); }
+      case '/api/worker/version': await requireWorker(req); return sendJSON(res, await workerManifest());
+      case '/api/worker/update.zip': await requireWorker(req); return await sendWorkerZip(res);
       case '/api/worker/job': {
         await requireWorker(req);
         workerInfoV = +(req.headers['x-worker-v'] || 0); // versão da análise que este ajudante faz
