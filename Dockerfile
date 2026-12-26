@@ -9,7 +9,7 @@ RUN apk add --no-cache ffmpeg tini \
 RUN apk add --no-cache util-linux-misc || true
 
 WORKDIR /app
-COPY package.json server.js people.js common.js ./
+COPY package.json server.js people.js common.js manager.js ./
 COPY public ./public
 COPY worker ./worker
 

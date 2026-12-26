@@ -184,6 +184,18 @@ Se a GPU falhar com algum arquivo, o servidor volta automaticamente para convers
 - **Busca leve.** Arquivos novos, renomeados ou apagados entram na busca relendo só a pasta que mudou (antes era a biblioteca inteira).
 - `GET /api/load` mostra a carga do NAS: núcleos, conversões em andamento e limite, tarefas de fundo e se estão em pausa.
 
+## Gerenciador (espaço, duplicatas e pastas por pessoa)
+
+Menu lateral → **Gerenciador** (ou menu ⋮), no modo administrador.
+
+- **Espaço:** quanto cada pessoa, tag e pasta ocupa, do maior para o menor. Toque numa linha para ver os arquivos e excluir, mover ou comprimir. Um vídeo com duas pessoas conta para as duas. Atalhos não contam.
+- **Duplicatas:** acha cópias idênticas (compara trechos do conteúdo, não o nome) e o mesmo vídeo em outra qualidade ou formato (duração, imagens e movimento iguais). Cópias idênticas já vêm com a sugestão marcada; nas de qualidade diferente você escolhe. O que sai vai para a Lixeira, e o vídeo que fica herda pessoas, tags, favorito e visualizações. A busca pausa enquanto alguém assiste.
+- **Organizar:** põe cada vídeo na pasta da pessoa marcada nele, com prévia antes e botão **Desfazer** (última organização). Vídeo com mais de uma pessoa fica na pasta de uma, e as outras ganham um **atalho**.
+  - O atalho é um link simbólico relativo: não ocupa espaço, acompanha o vídeo quando ele é renomeado, movido ou excluído pelo app, e excluir o atalho não apaga o vídeo.
+  - Discos exFAT/NTFS podem não aceitar links. O app testa antes e avisa; nesse caso os vídeos são organizados sem atalhos.
+  - Só move dentro do mesmo disco. Arquivos sem pessoa marcada ficam onde estão; legendas vão junto com o vídeo.
+  - Se o NAS desligar no meio, ao ligar o app confere o que já tinha sido movido e dá para desfazer.
+
 ## Compressor (deixar vídeos menores sem bagunçar)
 
 Modo administrador → ⋮ de uma pasta ou vídeo → **Comprimir…**, o botão de compressão na barra de seleção, ou menu ⋮ → **Compressor**.
@@ -217,4 +229,4 @@ Sem dependências npm — só Node.js ≥ 18 e `ffmpeg`/`ffprobe` no PATH.
 MEDIA_ROOT=/caminho/dos/videos CACHE_DIR=./cache node server.js
 ```
 
-Estrutura: `server.js` (API, streaming, conversão, miniaturas, pesquisa), `people.js` (reconhecimento facial, numa thread separada para as contas pesadas não travarem o servidor), `common.js` (funções usadas pelos dois) e `public/` (interface em JS puro). Testes: `npm test`. `public/vendor/hls.light.min.js` é o [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0).
+Estrutura: `server.js` (API, streaming, conversão, miniaturas, pesquisa), `people.js` (reconhecimento facial, numa thread separada para as contas pesadas não travarem o servidor), `manager.js` (espaço, duplicatas e organizar pastas), `common.js` (funções usadas por todos) e `public/` (interface em JS puro). Testes: `npm test`. `public/vendor/hls.light.min.js` é o [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0).

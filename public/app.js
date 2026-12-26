@@ -164,10 +164,13 @@ function syncBodyLock() {
     || (typeof Split !== 'undefined' && Split.open)
     || (typeof People !== 'undefined' && People.open)
     || (typeof TagIndex !== 'undefined' && TagIndex.open)
+    || (typeof Manager !== 'undefined' && Manager.openPanel)
     || (typeof Compress !== 'undefined' && Compress.openPanel);
   document.body.classList.toggle('lock', !!locked);
 }
 
+// atalho (criado pelo organizador) = o próprio vídeo: progresso, favorito e player usam o caminho de verdade
+const realPath = (e) => e.link || e.path;
 // progresso de reprodução (retomar)
 const progress = store.get('progress', {});
 let progressDirty = false;
@@ -343,6 +346,7 @@ const Side = {
     if (typeof Admin !== 'undefined' && Admin.logged) {
       this.link(box, 'person', 'Reconhecimento facial', false, () => { if (Search.open) Search.close(true); People.show(); });
       this.link(box, 'compress', 'Compressor', false, () => { if (Search.open) Search.close(true); Compress.status(); });
+      this.link(box, 'disk', 'Gerenciador', false, () => { if (Search.open) Search.close(true); Manager.show(); });
     }
     if (Fav.items.length) {
       // pastas uma a uma; vídeos e fotos ficam só na página própria (separados por pessoa)
@@ -383,7 +387,7 @@ $('#mn-more') && ($('#mn-more').onclick = () => browserMenu());
 // ---------- visualizações (contadas no servidor) e filtros por elas
 const vN = (e) => (e.views && e.views.n) || 0;
 const vLast = (e) => (e.views && e.views.last) || 0;
-const seenHere = (e) => { const pr = progress[e.path] || (e.name && B.path != null ? progress[(B.path ? B.path + '/' : '') + e.name] : null); return pr && (pr.w || pr.t > 5); };
+const seenHere = (e) => { const pr = progress[realPath(e)] || (e.name && B.path != null ? progress[(B.path ? B.path + '/' : '') + e.name] : null); return pr && (pr.w || pr.t > 5); };
 const SORT_OPTIONS = [
   ['name', 'Nome (A–Z)'], ['name-desc', 'Nome (Z–A)'], ['date', 'Mais recentes'], ['size', 'Maior tamanho'],
   ['views', 'Mais vistos'], ['views-asc', 'Menos vistos'], ['last', 'Vistos recentemente'], ['last-asc', 'Vistos há mais tempo'],
@@ -392,7 +396,7 @@ const VIEW_FILTERS = {
   all: ['Todos', () => true],
   unseen: ['Nunca vistos', (e) => !vN(e) && !seenHere(e)],
   seen: ['Já vistos', (e) => vN(e) > 0 || seenHere(e)],
-  progress: ['Em andamento', (e) => { const pr = progress[e.path || ((B.path ? B.path + '/' : '') + e.name)]; return !!(pr && pr.t > 5 && !pr.w); }],
+  progress: ['Em andamento', (e) => { const pr = progress[realPath(e) || ((B.path ? B.path + '/' : '') + e.name)]; return !!(pr && pr.t > 5 && !pr.w); }],
   week: ['Últimos 7 dias', (e) => vLast(e) > Date.now() - 7 * 86400000],
   month: ['Há mais de 30 dias', (e) => vN(e) > 0 && vLast(e) < Date.now() - 30 * 86400000],
 };
@@ -753,15 +757,17 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
   const li = el('li', `item ${e.type}`);
   li.dataset.path = e.path;
   li.tabIndex = 0;
-  const pr = progress[e.path];
+  const pr = progress[realPath(e)];
   const ext = e.type !== 'dir' ? extname(e.name) : '';
   let thumb = `<div class="thumb"${e.type === 'video' ? ` data-pv="${esc(e.path)}" data-pvv="${e.mtime ? Math.round(e.mtime).toString(36) : ''}"` : ''}>${icon(typeIcon(e.type))}`;
   if (e.type === 'video' || e.type === 'audio' || e.type === 'image') thumb += '<img alt="" loading="lazy" decoding="async">';
   if (e.type === 'video' && ext) thumb += `<span class="ext">${esc(ext)}</span>`;
   if (pr && pr.d) thumb += pr.w ? '<div class="prog" style="width:100%;opacity:.6"></div>' : `<div class="prog" style="width:${(pr.t / pr.d) * 100}%"></div>`;
+  if (e.link) thumb += `<span class="lnk" title="Atalho para ${esc(e.link)}">${icon('link')}</span>`;
   if (pr && pr.d && e.type === 'video') thumb += `<span class="badge">${fmtTime(pr.d)}</span>`;
   thumb += '</div>';
   const meta = [];
+  if (e.link) meta.push('atalho');
   if (e.type !== 'dir' && e.size) meta.push(fmtSize(e.size));
   if (e.mtime) meta.push(fmtDate(e.mtime));
   if (vN(e)) meta.push(`${vN(e)} ${vN(e) > 1 ? 'visualizações' : 'visualização'}`);
@@ -770,8 +776,8 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
   const resumeTxt = pr && !pr.w && pr.t > 5 ? `Parou em ${fmtTime(pr.t)}` : '';
   const rawName = e.type === 'video' ? stripExt(e.name) : e.name;
   let name = highlight ? highlightTerms(rawName, highlight) : esc(rawName);
-  if (Fav.has(e.path) && !isFavMedia(e)) name = `<svg class="fav-star"><use href="#i-star"/></svg>` + name; // vídeos e fotos: a estrela é o botão ao lado
-  const isFav = Fav.has(e.path);
+  if (Fav.has(realPath(e)) && !isFavMedia(e)) name = `<svg class="fav-star"><use href="#i-star"/></svg>` + name; // vídeos e fotos: a estrela é o botão ao lado
+  const isFav = Fav.has(realPath(e));
   li._entry = e;
   li.innerHTML = `<span class="sel-box">${icon('check')}</span>${thumb}<div class="item-body"><div class="item-name">${name}</div>` + itemChips(e) +
     (showPath ? `<div class="item-path">&lrm;${esc(dirname(e.path) || 'Início')}&lrm;</div>` : '') +
@@ -787,7 +793,7 @@ function renderItem(e, { showPath = false, highlight = null } = {}) {
   li.onclick = (ev) => {
     if (!ev.target.closest('.item-more') && Admin.click(e, li, ev)) { ev.stopPropagation(); return; }
     if (ev.target.closest('.item-more')) { ev.stopPropagation(); return itemMenu(e); }
-    if (ev.target.closest('.item-fav')) { ev.stopPropagation(); return Fav.toggle(e.path, e.name); }
+    if (ev.target.closest('.item-fav')) { ev.stopPropagation(); return Fav.toggle(realPath(e), e.name); }
     openEntry(e);
   };
   li.onkeydown = (ev) => {
@@ -841,13 +847,13 @@ function openEntry(e) {
   if (e.type === 'dir') { if (Search.open) Search.close(true); return B.load(e.path); }
   if (e.type === 'video' || e.type === 'audio') {
     const siblings = Search.open || dirname(e.path) !== B.path ? null : B.visible().filter((x) => x.type === 'video' || x.type === 'audio')
-      .map((x) => ({ ...x, path: (B.path ? B.path + '/' : '') + x.name }));
-    return P.open(e, { siblings });
+      .map((x) => ({ ...x, path: x.link || (B.path ? B.path + '/' : '') + x.name }));
+    return P.open({ ...e, path: realPath(e) }, { siblings });
   }
   if (e.type === 'image') {
     const imgs = Search.open || dirname(e.path) !== B.path ? null : B.visible().filter((x) => x.type === 'image')
-      .map((x) => ({ ...x, path: (B.path ? B.path + '/' : '') + x.name }));
-    return Gallery.show(e, imgs);
+      .map((x) => ({ ...x, path: x.link || (B.path ? B.path + '/' : '') + x.name }));
+    return Gallery.show({ ...e, path: realPath(e) }, imgs);
   }
   itemMenu(e);
 }
@@ -857,22 +863,23 @@ function itemMenu(e) {
     b.appendChild(el('div', 'sheet-title', esc(e.name)));
     if (e.type === 'video' || e.type === 'audio') {
       Sheet.row(b, { ico: 'play', label: 'Reproduzir', onClick: () => { Sheet.close(); openEntry(e); } });
-      if (e.type === 'video') Sheet.row(b, { ico: 'split', label: 'Abrir na tela dividida', value: Split.count ? `${Split.count}/4` : null, onClick: () => { Sheet.close(); whenHistoryIdle(() => Split.add(e)); } });
-      if (progress[e.path] && progress[e.path].t > 5) {
-        Sheet.row(b, { ico: 'replay', label: 'Reproduzir do início', onClick: () => { Sheet.close(); P.open(e, { from: 0 }); } });
+      if (e.type === 'video') Sheet.row(b, { ico: 'split', label: 'Abrir na tela dividida', value: Split.count ? `${Split.count}/4` : null, onClick: () => { Sheet.close(); whenHistoryIdle(() => Split.add({ ...e, path: realPath(e) })); } });
+      if (progress[realPath(e)] && progress[realPath(e)].t > 5) {
+        Sheet.row(b, { ico: 'replay', label: 'Reproduzir do início', onClick: () => { Sheet.close(); P.open({ ...e, path: realPath(e) }, { from: 0 }); } });
       }
-      if (progress[e.path]) {
-        Sheet.row(b, { ico: 'close', label: 'Limpar progresso', onClick: () => { delete progress[e.path]; progressDirty = true; flushProgress(); Sheet.close(); B.render(); } });
+      if (progress[realPath(e)]) {
+        Sheet.row(b, { ico: 'close', label: 'Limpar progresso', onClick: () => { delete progress[realPath(e)]; progressDirty = true; flushProgress(); Sheet.close(); B.render(); } });
       } else {
-        Sheet.row(b, { ico: 'check', label: 'Marcar como assistido', onClick: () => { progress[e.path] = { t: 0, d: 1, at: Date.now(), w: true }; progressDirty = true; flushProgress(); Sheet.close(); B.render(); } });
+        Sheet.row(b, { ico: 'check', label: 'Marcar como assistido', onClick: () => { progress[realPath(e)] = { t: 0, d: 1, at: Date.now(), w: true }; progressDirty = true; flushProgress(); Sheet.close(); B.render(); } });
       }
     }
     if (e.type === 'dir') Sheet.row(b, { ico: 'folder', label: 'Abrir pasta', onClick: () => { Sheet.close(); if (Search.open) Search.close(true); B.load(e.path); } });
     else if (dirname(e.path) !== B.path || Search.open) {
       Sheet.row(b, { ico: 'folder', label: 'Abrir pasta', onClick: () => { Sheet.close(); if (Search.open) Search.close(true); B.load(dirname(e.path)); } });
     }
-    const fav = Fav.has(e.path);
-    Sheet.row(b, { ico: fav ? 'star' : 'star-o', label: fav ? 'Remover dos favoritos' : 'Adicionar aos favoritos', onClick: () => { Sheet.close(); Fav.toggle(e.path, e.name); } });
+    if (e.link) Sheet.row(b, { ico: 'link', label: 'Ir para a pasta do vídeo original', value: basename(dirname(e.link)), onClick: () => { Sheet.close(); if (Search.open) Search.close(true); B.load(dirname(e.link)); } });
+    const fav = Fav.has(realPath(e));
+    Sheet.row(b, { ico: fav ? 'star' : 'star-o', label: fav ? 'Remover dos favoritos' : 'Adicionar aos favoritos', onClick: () => { Sheet.close(); Fav.toggle(realPath(e), e.name); } });
     if (e.type === 'dir') {
       Sheet.row(b, { ico: 'link', label: 'Copiar link da pasta', onClick: () => { Sheet.close(); copyText(`${location.origin}/#/${encodeURIComponent(e.path).replace(/%2F/g, '/')}`); } });
       Admin.itemRows(b, e);
@@ -1692,7 +1699,7 @@ const P = {
       const r = await api('list', { path: dir });
       if (this.item !== item) return;
       this.siblings = B.sorted(r.entries.filter((x) => x.type === 'video' || x.type === 'audio'))
-        .map((x) => ({ ...x, path: (dir ? dir + '/' : '') + x.name }));
+        .map((x) => ({ ...x, path: x.link || (dir ? dir + '/' : '') + x.name }));
       this.renderDetails();
     } catch { /* sem lista */ }
   },
@@ -1716,7 +1723,7 @@ const P = {
     try {
       const r = await fetch(`/api/views?${qs({ path: item.path })}`, { method: 'POST', headers: { 'X-ZV': '1' } });
       const j = await r.json(); if (!r.ok || !j.views) return;
-      const upd = (e) => { if (e && (e.path === item.path || (B.path != null && (B.path ? B.path + '/' : '') + e.name === item.path))) e.views = j.views; };
+      const upd = (e) => { if (e && (e.path === item.path || e.link === item.path || (B.path != null && (B.path ? B.path + '/' : '') + e.name === item.path))) e.views = j.views; };
       upd(item); this.siblings.forEach(upd); B.entries.forEach(upd);
       for (const c of B.cache.values()) c.entries.forEach(upd);
       if (this.item === item) this.renderMeta();
@@ -2406,6 +2413,7 @@ document.addEventListener('keydown', (e) => {
     const fz = document.querySelector('.fz:not(.hidden)');
     if (fz) { e.preventDefault(); e.stopImmediatePropagation(); const cl = fz.querySelector('.fz-x'); if (cl) cl.click(); else closeLayer('facezoom'); return; }
     if (typeof Compress !== 'undefined' && Compress.openPanel) { e.preventDefault(); e.stopImmediatePropagation(); Compress.close(); return; }
+    if (typeof Manager !== 'undefined' && Manager.openPanel && layers.length && layers[layers.length - 1].name === 'manager') { e.preventDefault(); e.stopImmediatePropagation(); Manager.close(); return; }
     if (Search.open) { e.preventDefault(); e.stopImmediatePropagation(); Search.close(); return; }
     if (typeof TagIndex !== 'undefined' && TagIndex.open) { e.preventDefault(); e.stopImmediatePropagation(); TagIndex.close(); return; }
     if (typeof People !== 'undefined' && People.open) { e.preventDefault(); e.stopImmediatePropagation(); People.close(); return; }
@@ -2413,7 +2421,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea, select, [contenteditable="true"]')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '?' && !Sheet.isOpen) { e.preventDefault(); shortcutsModal(); return; }
-  if (Sheet.isOpen || (typeof Compress !== 'undefined' && Compress.openPanel)) return;
+  if (Sheet.isOpen || (typeof Compress !== 'undefined' && Compress.openPanel) || (typeof Manager !== 'undefined' && Manager.openPanel && P.state !== 'max')) return;
   if (e.key === '/' && P.state !== 'max' && !Gallery.open) { e.preventDefault(); Search.show(); return; }
   if ((e.key === 'd' || e.key === 'D') && P.state !== 'max' && !Gallery.open && !Split.open) { e.preventDefault(); setDiscreet(!prefs.discreet); return; }
   if (!P.item) return;

@@ -700,6 +700,7 @@ const Admin = {
       await Promise.all([Fav.load(), Tags.load(), Labels.load()]);
       Side.init();
       if (B.tagView) B.tagSys.openView(B.tagView, false); else B.load(B.path, false);
+      if (typeof Manager !== 'undefined') Manager.refresh();
       return r;
     } catch (e) { toast(e.message, null, null, 5000); throw e; }
   },
@@ -850,10 +851,11 @@ const Admin = {
     this.need(() => Sheet.open((b) => {
       const n = items.length;
       Sheet.header(b, n > 1 ? `Excluir ${n} itens?` : `Excluir “${items[0].name}”?`);
-      b.appendChild(el('div', 'sheet-note', 'Os itens vão para a lixeira e podem ser restaurados depois (menu ⋮ → Lixeira).'));
-      Sheet.row(b, { ico: 'delete', label: n > 1 ? `Mover ${n} itens para a lixeira` : 'Mover para a lixeira', onClick: () => {
+      if (items.every((i) => i.link)) b.appendChild(el('div', 'sheet-note', 'Só o atalho sai: o vídeo original continua no lugar dele.'));
+      else b.appendChild(el('div', 'sheet-note', 'Os itens vão para a lixeira e podem ser restaurados depois (menu ⋮ → Lixeira).'));
+      Sheet.row(b, { ico: 'delete', label: items.every((i) => i.link) ? 'Remover o atalho' : n > 1 ? `Mover ${n} itens para a lixeira` : 'Mover para a lixeira', onClick: () => {
         Sheet.close();
-        whenHistoryIdle(() => this.run('delete', { paths: items.map((i) => i.path) }, n > 1 ? `${n} itens movidos para a lixeira` : 'Movido para a lixeira')
+        whenHistoryIdle(() => this.run('delete', { paths: items.map((i) => i.path) }, items.every((i) => i.link) ? 'Atalho removido' : n > 1 ? `${n} itens movidos para a lixeira` : 'Movido para a lixeira')
           .then(() => this.exitSelect(), () => {}));
       } });
       Sheet.row(b, { ico: 'close', label: 'Cancelar', onClick: () => Sheet.close() });
@@ -1039,6 +1041,7 @@ const Admin = {
     if (Labels.list.length) Sheet.row(b, { ico: 'tag', label: 'Tags parecidas (juntar duplicadas)', chevron: true, onClick: () => Labels.similarSheet() });
     if (!B.tagView) Sheet.row(b, { ico: 'add', label: 'Nova pasta aqui', onClick: () => this.newFolder() });
     Sheet.row(b, { ico: 'compress', label: 'Compressor (deixar vídeos menores)', chevron: true, onClick: () => Compress.status() });
+    Sheet.row(b, { ico: 'disk', label: 'Gerenciador (espaço, duplicatas e pastas por pessoa)', chevron: true, onClick: () => Manager.show() });
     Sheet.row(b, { ico: 'delete', label: 'Lixeira', onClick: () => this.trash() });
     if (!this.fromEnv) Sheet.row(b, { ico: 'lock', label: this.pin ? 'Trocar PIN de administrador' : 'Trocar senha por PIN', onClick: () => this.changePin() });
     Sheet.row(b, { ico: 'lock', label: 'Sair do modo administrador', onClick: () => { Sheet.close(); this.logout(); } });
@@ -1049,7 +1052,7 @@ const Admin = {
     Sheet.row(b, { ico: 'tag', label: 'Tags…', value: e.labels && e.labels.length ? e.labels.join(', ') : null, onClick: () => Labels.editFor([e], () => B.render()) });
     Sheet.row(b, { ico: 'edit', label: 'Renomear', onClick: () => this.rename(e) });
     Sheet.row(b, { ico: 'move', label: 'Mover para…', onClick: () => this.move([e]) });
-    Sheet.row(b, { ico: 'delete', label: 'Excluir', onClick: () => this.remove([e]) });
+    Sheet.row(b, { ico: 'delete', label: e.link ? 'Excluir o atalho' : 'Excluir', onClick: () => this.remove([e]) });
     if (e.type === 'dir' || e.type === 'video') Sheet.row(b, { ico: 'compress', label: e.type === 'dir' ? 'Comprimir os vídeos desta pasta…' : 'Comprimir…', onClick: () => Compress.open([e.path]) });
     if (e.type === 'dir') People.folderRow(b, e);
   },

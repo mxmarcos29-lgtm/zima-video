@@ -221,6 +221,39 @@ function once(key, fn) {
 
 const exists = (p) => fsp.access(p).then(() => true, () => false);
 
+// ---------------------------------------------------------------- atalhos
+// Um atalho é um link simbólico para um arquivo da biblioteca (o "Organizar pastas" cria um na pasta de cada outra
+// pessoa do vídeo). Para o app ele É o vídeo de verdade: mesmas tags, visualizações, miniaturas e prévias. No índice
+// ele tem tipo próprio ('link'), então não é analisado, comprimido nem contado duas vezes.
+const linkMap = new Map();   // caminho do atalho -> caminho do arquivo de verdade
+const movedFrom = new Map(); // arquivo movido -> lugar novo (quem já estava assistindo, analisando ou comprimindo continua)
+const canon = (rel) => linkMap.get(rel) || rel;
+// para onde o atalho aponta (só arquivos dentro da biblioteca); null = link comum, tratado como antes
+async function readLink(abs) {
+  let to; try { to = path.resolve(path.dirname(abs), await fsp.readlink(abs)); } catch { return null; }
+  if (!to.startsWith(ROOT + path.sep)) return null;
+  const rel = relOf(to);
+  return linkMap.get(rel) || rel;
+}
+const isLink = (abs) => fsp.lstat(abs).then((s) => s.isSymbolicLink(), () => false);
+// cria (ou troca) um atalho, com caminho relativo: funciona também fora do app, na mesma pasta compartilhada.
+// Nunca passa por cima de um arquivo de verdade
+async function writeLink(targetAbs, linkAbs) {
+  const cur = await fsp.lstat(linkAbs).catch(() => null);
+  if (cur && !cur.isSymbolicLink()) throw new HttpError(409, 'Já existe um item com esse nome');
+  const tmp = path.join(path.dirname(linkAbs), `.zv-lnk-${crypto.randomBytes(5).toString('hex')}`);
+  await fsp.symlink(path.relative(path.dirname(linkAbs), targetAbs), tmp);
+  try { await fsp.rename(tmp, linkAbs); } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
+  linkMap.set(relOf(linkAbs), relOf(targetAbs));
+}
+// caminho pedido pelo app -> arquivo a ler (segue o atalho; e o arquivo que acabou de mudar de pasta)
+async function mediaAbs(p) {
+  const abs = resolveSafe(p); const rel = relOf(abs);
+  if (linkMap.has(rel)) return path.join(ROOT, linkMap.get(rel));
+  if (movedFrom.has(rel) && !(await exists(abs))) return path.join(ROOT, movedFrom.get(rel));
+  return abs;
+}
+
 // ---------------------------------------------------------------- listing
 async function statSafe(p) { try { return await fsp.stat(p); } catch { return null; } }
 
@@ -258,13 +291,17 @@ async function readEntries(abs, st) {
       const s = stats[k];
       if (!s) return;
       const dir = s.isDirectory();
-      entries.push({ name: d.name, type: dir ? 'dir' : typeOf(d.name), size: dir ? 0 : s.size, mtime: s.mtimeMs, _s: s });
+      entries.push({ name: d.name, type: dir ? 'dir' : typeOf(d.name), size: dir ? 0 : s.size, mtime: s.mtimeMs, _s: s, ...(!dir && d.isSymbolicLink() ? { link: '?' } : {}) });
     });
   }
   // a pasta de cache do app não aparece
   const out = [];
   for (const e of entries) {
     const s = e._s; delete e._s;
+    if (e.link) {
+      const to = await readLink(path.join(abs, e.name));
+      if (to) { e.link = to; linkMap.set(relOf(path.join(abs, e.name)), to); } else delete e.link;
+    }
     if (e.type === 'dir' && await isCacheDir(path.join(abs, e.name), s)) { cacheRels.add(relOf(path.join(abs, e.name))); continue; }
     out.push(e);
   }
@@ -277,7 +314,7 @@ const dirMtimes = new Map(); // pasta -> data de alteração na última indexaç
 
 async function buildIndex() {
   const t0 = Date.now();
-  const out = []; const foundCache = new Set(); const mt = new Map();
+  const out = []; const foundCache = new Set(); const mt = new Map(); const links = new Map();
   const stack = [ROOT];
   const MAX = 1000000;
   while (stack.length && out.length < MAX) {
@@ -288,9 +325,10 @@ async function buildIndex() {
     for (const d of dirents) {
       if (isHidden(d.name)) continue;
       const abs = path.join(dir, d.name);
-      let isDir = d.isDirectory();
-      if (d.isSymbolicLink()) { const s = await statSafe(abs); if (!s) continue; isDir = s.isDirectory(); }
+      let isDir = d.isDirectory(); let link = null;
+      if (d.isSymbolicLink()) { const s = await statSafe(abs); if (!s) continue; isDir = s.isDirectory(); if (!isDir) link = await readLink(abs); }
       const rel = relOf(abs);
+      if (link) { links.set(rel, link); out.push({ p: rel, n: norm(d.name), d: false, t: 'link', l: link }); continue; }
       if (isDir && await isCacheDir(abs)) { foundCache.add(rel); continue; } // cache do próprio app
       out.push({ p: rel, n: norm(d.name), d: isDir, t: isDir ? 'dir' : typeOf(d.name) });
       if (isDir) stack.push(abs);
@@ -298,6 +336,9 @@ async function buildIndex() {
   }
   const oldVideos = index ? new Set(index.filter((it) => it.t === 'video').map((it) => it.p)) : null;
   index = out; indexBuiltAt = Date.now();
+  // atalho criado enquanto a biblioteca era lida: continua conhecido se ainda existir
+  for (const [k, v] of linkMap) if (!links.has(k) && await isLink(path.join(ROOT, k)) && await exists(path.join(ROOT, k))) links.set(k, v);
+  linkMap.clear(); for (const [k, v] of links) linkMap.set(k, v);
   dirMtimes.clear(); for (const [k, v] of mt) dirMtimes.set(k, v);
   // vídeo novo na pasta: o ajudante do PC (esperando trabalho) é avisado na hora
   if (oldVideos && out.some((it) => it.t === 'video' && !oldVideos.has(it.p))) wakeWorkers();
@@ -332,9 +373,10 @@ async function refreshDirs(dirs) {
     for (const d of dirents) {
       if (isHidden(d.name)) continue;
       const abs = path.join(dir, d.name);
-      let isDir = d.isDirectory();
-      if (d.isSymbolicLink()) { const s2 = await statSafe(abs); if (!s2) continue; isDir = s2.isDirectory(); }
+      let isDir = d.isDirectory(); let link = null;
+      if (d.isSymbolicLink()) { const s2 = await statSafe(abs); if (!s2) continue; isDir = s2.isDirectory(); if (!isDir) link = await readLink(abs); }
       const rel = relOf(abs);
+      if (link) { linkMap.set(rel, link); added.push({ p: rel, n: norm(d.name), d: false, t: 'link', l: link }); continue; }
       if (isDir && await isCacheDir(abs)) { if (!cacheRels.has(rel)) newCache.push(rel); continue; }
       added.push({ p: rel, n: norm(d.name), d: isDir, t: isDir ? 'dir' : typeOf(d.name) });
       if (isDir && !dirMtimes.has(abs)) stack.push(abs); // subpasta nova: o conteúdo dela também entra
@@ -352,6 +394,8 @@ async function refreshDirs(dirs) {
     next.push(it);
   }
   for (const it of added) next.push(it);
+  const linked = new Set(added.filter((it) => it.l).map((it) => it.p));
+  for (const k of [...linkMap.keys()]) if ((scannedRel.has(parentRel(k)) && !linked.has(k)) || gone.some((g) => underRel(k, g))) linkMap.delete(k);
   for (const g of gone) for (const k of [...dirMtimes.keys()]) if (underRel(relOf(k), g)) dirMtimes.delete(k);
   index = next;
   if (added.some((it) => it.t === 'video' && !oldVideos.has(it.p))) wakeWorkers();
@@ -398,6 +442,16 @@ async function getIndex() {
   return index;
 }
 
+// índice já com as últimas mudanças (espera a releitura, se houver uma pendente)
+async function freshIndex() {
+  for (let i = 0; i < 4; i++) {
+    await getIndex();
+    if (indexBuilding) await indexBuilding;
+    if (indexBuiltAt) break;
+  }
+  return index;
+}
+
 async function search(q, scope, mediaOnly) {
   const terms = norm(q).split(/\s+/).filter(Boolean);
   if (!terms.length) return { results: [], total: 0 };
@@ -408,6 +462,7 @@ async function search(q, scope, mediaOnly) {
   let total = 0;
   for (const it of idx) {
     if (prefix && !it.p.startsWith(prefix)) continue;
+    if (it.l) continue; // atalho: o vídeo de verdade já aparece
     if (mediaOnly && !(it.d || it.t === 'video' || it.t === 'audio')) continue;
     if (!terms.every((t) => it.n.includes(t))) continue;
     total++;
@@ -1016,7 +1071,7 @@ async function subtitle(q) {
     const out = await subQueue(() => run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-sub_charenc', 'UTF-8', '-i', abs, '-f', 'webvtt', 'pipe:1'], { timeout: 60000 }));
     return out.toString('utf8');
   }
-  const abs = resolveSafe(q.get('path'));
+  const abs = await mediaAbs(q.get('path'));
   const track = parseInt(q.get('track') || '0', 10) || 0;
   const st = await statSafe(abs);
   if (!st) throw new HttpError(404, 'Arquivo não encontrado');
@@ -1092,7 +1147,7 @@ async function loadTags() {
   return tagDb;
 }
 const saveTags = () => { tagVer++; sendTagsToEngine(); return saveJSON(TAG_FILE, tagDb); };
-const tagsOf = (rel) => (tagDb && tagDb.items[rel]) || undefined;
+const tagsOf = (rel) => (tagDb && tagDb.items[canon(rel)]) || undefined;
 // Dois sistemas com o mesmo formato: "Pessoas" (tags.json — o sistema original, usado pelo reconhecimento de
 // rostos e pelos nomes dos arquivos) e "Tags" (labels.json — assuntos livres: viagem, show, aniversário...)
 const LABEL_FILE = path.join(DATA_DIR, 'labels.json');
@@ -1106,7 +1161,7 @@ async function loadLabels() {
   return labelDb;
 }
 const saveLabels = () => saveJSON(LABEL_FILE, labelDb);
-const labelsOf = (rel) => (labelDb && labelDb.items[rel]) || undefined;
+const labelsOf = (rel) => (labelDb && labelDb.items[canon(rel)]) || undefined;
 const setKind = (k) => (k === 'labels' ? 'labels' : 'people');
 const tagSet = (kind) => (kind === 'labels' ? loadLabels() : loadTags());
 const saveSet = (kind) => (kind === 'labels' ? saveLabels() : saveTags());
@@ -1199,7 +1254,7 @@ async function assignTags({ paths, add = [], remove = [] }, kind = 'people') {
   add = add.map((t) => findTag(db, cleanTagName(t)) || cleanTagName(t)); remove = remove.map(cleanTagName);
   for (const t of add) if (!db.tags[t]) db.tags[t] = { color: TAG_COLORS[Object.keys(db.tags).length % TAG_COLORS.length] };
   for (const raw of paths) {
-    const rel = relOf(resolveSafe(raw));
+    const rel = canon(relOf(resolveSafe(raw)));
     if (!(await statSafe(path.join(ROOT, rel)))) continue;
     const set = new Set(db.items[rel] || []);
     add.forEach((t) => set.add(t)); remove.forEach((t) => set.delete(t));
@@ -1301,11 +1356,11 @@ const saveViews = (now = false) => {
   viewSaveTimer = setTimeout(() => saveJSON(VIEWS_FILE, viewDb), 2000); // agrupa várias contagens seguidas
   return Promise.resolve();
 };
-const viewsOf = (rel) => (viewDb && viewDb[rel]) || undefined;
+const viewsOf = (rel) => (viewDb && viewDb[canon(rel)]) || undefined;
 const viewLimiter = new Map(); // evita contar o mesmo vídeo várias vezes seguidas (ex.: recarregar a página)
 async function addView(req, rel) {
   if (req.method !== 'POST' || req.headers['x-zv'] !== '1') throw new HttpError(403, 'Requisição inválida');
-  const abs = resolveSafe(rel); const r = relOf(abs);
+  const abs = await mediaAbs(rel); const r = relOf(abs);
   const st = await statSafe(abs);
   if (!st || !st.isFile()) throw new HttpError(404, 'Arquivo não encontrado');
   const db = await loadViews();
@@ -1320,7 +1375,7 @@ async function addView(req, rel) {
   return { ok: true, views: v, counted: true };
 }
 async function clearViews(rel) {
-  const db = await loadViews(); const r = relOf(resolveSafe(rel));
+  const db = await loadViews(); const r = canon(relOf(resolveSafe(rel)));
   delete db[r]; await saveViews(true);
   return { ok: true };
 }
@@ -1526,11 +1581,83 @@ async function moveFs(from, to) {
     await fsp.rm(from, { recursive: true, force: true });
   }
 }
+// [de, para] → função que diz o caminho novo (ou null). Procura o item e as pastas acima dele num mapa: arrumar
+// milhares de vídeos de uma vez não compara cada item da biblioteca com cada vídeo movido
+function pairMapper(pairs) {
+  const m = new Map(pairs);
+  return (p) => {
+    if (m.has(p)) return m.get(p);
+    for (let i = p.lastIndexOf('/'); i > 0; i = p.lastIndexOf('/', i - 1)) { const a = p.slice(0, i); if (m.has(a)) return m.get(a) + p.slice(i); }
+    return null;
+  };
+}
+// atalhos acompanham: o atalho que mudou de pasta ou cujo vídeo mudou de lugar é refeito; se o atalho tinha o
+// mesmo nome do vídeo e o vídeo foi renomeado (ou virou .mkv ao comprimir), o atalho ganha o nome novo
+async function fixLinks(map) {
+  const next = [];
+  for (const [l, t] of [...linkMap]) {
+    const nl = map(l); const nt = map(t);
+    if (nl === null && nt === null) continue;
+    linkMap.delete(l);
+    let L = nl ?? l; const T = nt ?? t; const abs = path.join(ROOT, L);
+    if (!(await isLink(abs))) continue;
+    try {
+      const nameT = path.posix.basename(T);
+      if (path.posix.basename(L) === path.posix.basename(t) && nameT !== path.posix.basename(t) && !(await fsp.lstat(path.join(path.dirname(abs), nameT)).catch(() => null))) {
+        L = relOf(path.join(path.dirname(abs), nameT));
+        await fsp.rename(abs, path.join(ROOT, L));
+      }
+      await writeLink(path.join(ROOT, T), path.join(ROOT, L));
+    } catch (e) { console.warn('[atalhos]', L, e.message); }
+    next.push([L, T]);
+  }
+  for (const [L, T] of next) linkMap.set(L, T);
+}
+// o arquivo mudou de lugar, mas é o mesmo: miniaturas, prévias e storyboards já prontos vão junto (senão o NAS
+// passaria horas refazendo tudo depois de arrumar as pastas). Em segundo plano, um pedido de cada vez
+let carryQueue = Promise.resolve();
+function carryCache(pairs, idx) {
+  const list = [];
+  for (const [a, b] of pairs) {
+    if (typeOf(a) !== 'file') { list.push([a, b]); continue; }
+    if (idx) for (const it of idx) if (!it.d && !it.l && it.p.startsWith(a + '/')) list.push([it.p, b + it.p.slice(a.length)]);
+  }
+  carryQueue = carryQueue.then(async () => {
+    const mv = async (from, to) => { await fsp.mkdir(path.dirname(to), { recursive: true }); await fsp.rename(from, to); };
+    for (let i = 0; i < list.length; i += 8) {
+      await Promise.all(list.slice(i, i + 8).map(async ([a, b]) => {
+        const A = path.join(ROOT, a); const B = path.join(ROOT, b);
+        const st = await statSafe(B); if (!st || !st.isFile()) return;
+        const id = (abs) => `${abs}|${st.size}|${st.mtimeMs}`;
+        if (probeCache.has(id(A))) { probeCache.set(id(B), probeCache.get(id(A))); probeCache.delete(id(A)); probeDirty = true; }
+        const file = (dir, abs, suf, ext) => { const k = sha1(`${id(abs)}|${suf}`); return path.join(CACHE, dir, k.slice(0, 2), k + ext); };
+        const jobs = [];
+        for (const w of [240, 320]) for (const e of ['.jpg', '.jpg.fail']) jobs.push(['thumbs', `auto|${w}`, e]);
+        for (const e of ['.mp4', '.mp4.fail']) jobs.push(['previews', 'pv1', e]);
+        for (const e of ['', '.fail']) jobs.push(['storyboards', 'sb1', e]);
+        for (const [dir, suf, e] of jobs) { const from = file(dir, A, suf, e); if (await exists(from)) await mv(from, file(dir, B, suf, e)).catch(() => {}); }
+      }));
+    }
+  }).catch((e) => console.warn('[cache]', e.message));
+  return carryQueue;
+}
 /** Atualiza favoritos, tags e índice quando algo muda de caminho (inclui o conteúdo de pastas). */
 async function relocate(pairs) {
   const favs = await loadFavorites(); const db = await loadTags();
   let favChanged = false; let tagChanged = false;
-  const map = (p) => { for (const [a, b] of pairs) { if (p === a) return b; if (p.startsWith(a + '/')) return b + p.slice(a.length); } return null; };
+  const map = pairMapper(pairs);
+  carryCache(pairs, index);
+  for (const [a, b] of pairs) {
+    movedFrom.delete(b); movedFrom.set(a, b);
+    for (const [k, v] of movedFrom) if (v === a) movedFrom.set(k, b);
+  }
+  while (movedFrom.size > 2000) movedFrom.delete(movedFrom.keys().next().value);
+  await fixLinks(map);
+  // vídeos na fila (ou no meio) da compressão que mudaram de pasta
+  const cdb = await loadCompress(); let cChanged = false;
+  for (const it of cdb.items) if (['queued', 'working'].includes(it.status)) { const n = map(it.path); if (n !== null) { it.path = n; cChanged = true; } }
+  if (cChanged) saveCompress();
+  if (manager) manager.relocated(map);
   for (const f of favs) { const n = map(f.path); if (n !== null) { f.path = n; favChanged = true; } }
   // monta um objeto novo (renomear "no lugar" estragaria trocas como A↔B)
   const items = {};
@@ -1600,6 +1727,8 @@ async function mountRoot(abs) {
 async function loadTrash() { const t = await loadJSON(TRASH_FILE, []); return Array.isArray(t) ? t : []; }
 
 async function fsAction(action, body) {
+  // os atalhos precisam ser conhecidos antes de mexer nos arquivos (logo depois de ligar, a lista ainda está sendo montada)
+  if (['rename', 'rename-many', 'move', 'delete'].includes(action) && !index) await getIndex();
   try {
     switch (action) {
       case 'mkdir': {
@@ -1685,7 +1814,11 @@ async function fsAction(action, body) {
         for (const rel of body.paths || []) {
           try {
             const abs = editablePath(rel);
-            const st = await fsp.stat(abs);
+            const st = await fsp.lstat(abs);
+            if (st.isSymbolicLink()) { // atalho: sai só ele, o vídeo continua no lugar
+              await fsp.unlink(abs); linkMap.delete(relOf(abs)); await forget([relOf(abs)]); done.push(relOf(abs));
+              continue;
+            }
             await fsp.access(path.dirname(abs), fs.constants.W_OK); // pasta somente leitura → erro claro (EROFS)
             const tdir = path.join(await mountRoot(abs), TRASH_DIR);
             await fsp.mkdir(tdir, { recursive: true });
@@ -1694,8 +1827,15 @@ async function fsAction(action, body) {
             await fsp.rename(abs, stored);
             const r = relOf(abs);
             const saved = await forget([r]);
+            // atalhos para o que foi excluído saem junto (e voltam se for restaurado)
+            saved.links = [];
+            for (const [l, to] of [...linkMap]) {
+              if (!underRel(to, r) || underRel(l, r)) continue;
+              if (await isLink(path.join(ROOT, l))) await fsp.unlink(path.join(ROOT, l)).catch(() => {});
+              linkMap.delete(l); saved.links.push([l, to]);
+            }
             trash.push({ id, original: r, stored: relOf(stored), name: path.basename(abs), dir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, deletedAt: Date.now(), saved });
-            done.push(r);
+            manager.removed(r); done.push(r);
           } catch (e) { errors.push(`${path.posix.basename(String(rel))}: ${fsError(e).message}`); }
         }
         await saveJSON(TRASH_FILE, trash);
@@ -1725,6 +1865,7 @@ async function fsAction(action, body) {
             for (const [k, v] of Object.entries((t.saved && t.saved.views) || {})) vdb[fix(k)] = v;
             await saveViews(true);
             await saveFavorites(); await saveTags();
+            for (const [l, tgt] of (t.saved && t.saved.links) || []) await writeLink(path.join(ROOT, fix(tgt)), path.join(ROOT, l)).catch(() => {});
             trash.splice(i, 1); restored.push(newRel);
           } catch (e) { errors.push(`${t.name}: ${fsError(e).message}`); }
         }
@@ -2058,7 +2199,7 @@ async function expandVideos(paths, stats = {}) {
   const out = new Set(); const idx = await getIndex(); const skipped = new Set();
   const take = (p) => { if (compressExcluded(p)) skipped.add(p); else out.add(p); };
   for (const p of paths) {
-    const rel = relOf(resolveSafe(p)); const st = await statSafe(path.join(ROOT, rel));
+    const rel = canon(relOf(resolveSafe(p))); const st = await statSafe(path.join(ROOT, rel));
     if (!st) continue;
     if (st.isDirectory()) { for (const it of idx) if (it.t === 'video' && (rel === '' || it.p.startsWith(rel + '/')) && !inCacheRel(it.p)) take(it.p); }
     else if (typeOf(rel) === 'video') take(rel);
@@ -2508,7 +2649,7 @@ async function cropBytes(id) {
   return b;
 }
 async function workerResult(body) {
-  const rel = relOf(resolveSafe(body.path));
+  const rel = relOf(await mediaAbs(body.path)); // o vídeo pode ter mudado de pasta durante a análise
   if (!(await statSafe(path.join(ROOT, rel)))) throw new HttpError(404, 'Arquivo não existe mais');
   const faces = [];
   for (const f of (body.faces || []).slice(0, 200)) {
@@ -2593,6 +2734,15 @@ function checkAuth(req, res) {
   return false;
 }
 
+// ---------------------------------------------------------------- gerenciador (duplicatas, espaço, organizar pastas)
+const manager = require('./manager')({
+  ROOT, CACHE, DATA_DIR, TRASH_FILE, resolveSafe, relOf, typeOf, statSafe, exists, isLink, linkMap, writeLink, movedFrom, underRel, parentRel,
+  getIndex, freshIndex, probe, storyboard, storyboardInfo, run, FFMPEG, loadTags, loadLabels, loadViews, loadFavorites, saveTags, saveLabels, saveViews, saveFavorites,
+  tagsOf, labelsOf, viewsOf, personFaces, relocate, mountRoot, fsAction, fsError, mountPoints, assignTags,
+  watching: () => activeStreams > 0 || [...hlsJobs.values()].some((j) => j.proc),
+  refresh: (dirs) => { for (const d of dirs) listCache.delete(d); indexBuiltAt = 0; },
+});
+
 // ---------------------------------------------------------------- router
 const server = http.createServer(async (req, res) => {
   try {
@@ -2614,18 +2764,18 @@ const server = http.createServer(async (req, res) => {
       case '/api/search': return sendJSON(res, await search(q.get('q') || '', q.get('scope') || '', q.get('media') !== '0'));
       case '/api/reindex': await buildIndex(); return sendJSON(res, { ok: true, count: index.length });
       case '/api/info': {
-        const abs = resolveSafe(q.get('path'));
+        const abs = await mediaAbs(q.get('path'));
         const [info, sidecar] = await Promise.all([probe(abs), sidecarSubs(abs)]);
         return sendJSON(res, { ...info, sidecar, hwaccel: HWACCEL });
       }
-      case '/api/file': return await serveFile(req, res, resolveSafe(q.get('path')), { download: q.get('download') === '1' });
+      case '/api/file': return await serveFile(req, res, await mediaAbs(q.get('path')), { download: q.get('download') === '1' });
       case '/api/remux-plan': {
-        const abs = resolveSafe(q.get('path'));
+        const abs = await mediaAbs(q.get('path'));
         return sendJSON(res, await remuxPlan(abs, Math.max(0, parseFloat(q.get('t') || '0') || 0)));
       }
-      case '/api/stream': return await serveProgressive(req, res, resolveSafe(q.get('path')), q);
+      case '/api/stream': return await serveProgressive(req, res, await mediaAbs(q.get('path')), q);
       case '/api/hls/index.m3u8': {
-        const body = await hlsPlaylist(resolveSafe(q.get('path')), q);
+        const body = await hlsPlaylist(await mediaAbs(q.get('path')), q);
         res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
         return res.end(body);
       }
@@ -2633,12 +2783,12 @@ const server = http.createServer(async (req, res) => {
       case '/api/preview': {
         if (!PREVIEWS) throw new HttpError(404, 'Prévias desativadas');
         lastUserActivity = Date.now();
-        const file = await previewClip(resolveSafe(q.get('path')));
+        const file = await previewClip(await mediaAbs(q.get('path')));
         return await serveFile(req, res, file, { cache: true, immutable: !!q.get('v') });
       }
       case '/api/storyboard': {
         lastUserActivity = Date.now();
-        const abs = resolveSafe(q.get('path'));
+        const abs = await mediaAbs(q.get('path'));
         if (q.get('n')) {
           const { dir } = await storyboardInfo(abs);
           const n = Math.max(1, parseInt(q.get('n'), 10) || 1);
@@ -2654,7 +2804,7 @@ const server = http.createServer(async (req, res) => {
       }
       case '/api/thumb': {
         if (!THUMBNAILS && !q.get('t')) throw new HttpError(404, 'Miniaturas desativadas');
-        const abs = resolveSafe(q.get('path'));
+        const abs = await mediaAbs(q.get('path'));
         const t = q.get('t');
         // exact=1: quadro grande no momento pedido (ampliar um rosto encontrado pela análise)
         const exact = !!q.get('exact') && t != null;
@@ -2899,10 +3049,25 @@ const server = http.createServer(async (req, res) => {
         await saveCompress(true);
         return sendJSON(res, await compressStatus());
       }
-      case '/api/worker/file': await requireWorker(req); return await serveFile(req, res, resolveSafe(q.get('path')));
+      case '/api/worker/file': await requireWorker(req); return await serveFile(req, res, await mediaAbs(q.get('path')));
       case '/api/favorites': {
         if (req.method === 'POST') return sendJSON(res, await setFavorite(q.get('path') || '', q.get('on') !== '0'));
         return sendJSON(res, await listFavorites());
+      }
+      // ---- gerenciador: GET só lê (administrador); POST muda
+      case '/api/manager/moves': return sendJSON(res, await manager.moves(+q.get('since') || 0));
+      case '/api/manager/space': await requireAdminGet(req); return sendJSON(res, await manager.space(q.get('fresh') === '1'));
+      case '/api/manager/folder': await requireAdminGet(req); return sendJSON(res, await manager.folder(relOf(resolveSafe(q.get('path') || ''))));
+      case '/api/manager/items': await requireAdminGet(req); return sendJSON(res, await manager.items(q.get('kind') || 'people', q.get('tag')));
+      case '/api/manager/dups': {
+        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, await manager.dups()); }
+        await requireAdmin(req);
+        return sendJSON(res, await manager.dupAction(q.get('action'), await readBody(req, 8 * 1024 * 1024)));
+      }
+      case '/api/manager/organize': {
+        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, await manager.organizeStatus()); }
+        await requireAdmin(req);
+        return sendJSON(res, await manager.organizeAction(q.get('action'), await readBody(req)));
       }
       case '/api/config': return sendJSON(res, { thumbnails: THUMBNAILS, previews: PREVIEWS, hwaccel: HWACCEL, segment: SEG });
       default: throw new HttpError(404, 'Rota não encontrada');
@@ -2933,6 +3098,7 @@ server.listen(PORT, () => {
   getIndex().catch((e) => console.warn('[busca] falha ao indexar:', e.message));
   loadTags().catch(() => {}); loadLabels().catch(() => {});
   loadViews().catch(() => {});
+  manager.start().catch((e) => console.warn('[gerenciador]', e.message));
   adminEnabled().then((on) => console.log(on ? 'Modo administrador: ativado' : 'Modo administrador: sem PIN (crie pelo menu ⋮ do app)'));
   const ro = readonlyMounts(); if (ro.length) console.log('Somente leitura:', ro.join(', '));
 });
