@@ -1602,6 +1602,12 @@ body.discreet .mg-th img { display: none; }
 .mg-ppl { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 20px; }
 .mg-pp { display: flex; align-items: center; gap: 10px; padding: 5px 0; min-width: 0; }
 .mg-pp b { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-pp b small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.mg-have { margin: 14px 0; }
+.mg-sub { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.mg-who { flex-wrap: nowrap; overflow-x: auto; margin: 14px 0 0; scrollbar-width: none; }
+.mg-who small { opacity: .65; }
+.mg-gh .mg-diff { color: var(--danger); font-weight: 600; }
 .mg-pp span { flex: none; font-size: 12.5px; color: var(--muted); }
 .mg-s { padding: 8px 0; border-top: 1px solid var(--border); }
 .mg-s:first-child { border-top: 0; }

@@ -144,7 +144,9 @@ test('duplicatas: acha cópias idênticas, o que fica herda as marcações e o o
   await tag('DATA/Outros/copia.mp4', ['Bia']);
   await call('manager/dups?action=scan', {});
   const d = await until(async () => { const r = await call('manager/dups'); return r.running ? null : r; });
-  assert.equal(d.groups.length, 1); assert.equal(d.groups[0].kind, 'igual');
+  assert.equal(d.groups.length, 1); assert.equal(d.groups[0].kind, 'igual'); assert.equal(d.groups[0].who, 'other');
+  assert.deepEqual(d.people.map((x) => x.name), ['Ana', 'Bia']);
+  assert.equal((await call('manager/dups?tag=Ana')).groups.length, 1); assert.equal((await call('manager/dups?tag=Ninguem')).groups.length, 0);
   assert.deepEqual(d.groups[0].items.map((x) => x.path).sort(), ['DATA/Outros/copia.mp4', 'DATA/Videos/a2.mp4']);
   // só apaga o que está no grupo
   await call('manager/dups?action=resolve', { items: [{ keep: 'DATA/Videos/a2.mp4', remove: ['DATA/Videos/junto.mp4'] }] }, 404);
@@ -153,4 +155,38 @@ test('duplicatas: acha cópias idênticas, o que fica herda as marcações e o o
   assert.equal(r.deleted, 1); assert.equal(r.groups.length, 0); assert.ok(link('DATA/Outros/copia.mp4'));
   assert.equal(fs.readFileSync(at('DATA/Outros/copia.mp4')).length, 7000);
   assert.deepEqual((await call('list?path=DATA/Videos')).entries.find((x) => x.name === 'a2.mp4').tags, ['Ana', 'Bia']);
+});
+
+test('pastas que já são de pessoas: reconhece, não desmonta, aproveita, marca e desfaz', async () => {
+  put('Casa/Atrizes/souza, ana (videos)/x1.mp4', 21); put('Casa/Atrizes/souza, ana (videos)/viagem/x2.mp4', 22); // "Ana Souza", sem marcação
+  put('Casa/Atrizes/Bia/y1.mp4', 23); put('Casa/Atrizes/Dora Reis/z1.mp4', 24);                               // Dora ainda não existe no app
+  put('Casa/Ana Souza e Bia/duas.mp4', 25); put('Casa/solto.mp4', 26); put('Casa/solto2.mp4', 27);
+  await tag('Casa/solto.mp4', ['Ana Souza']); await tag('Casa/solto2.mp4', ['Bia', 'Ana Souza']);
+  await space('space?fresh=1');
+  const d = await call('manager/organize?action=detect', { base: '' });
+  assert.equal(d.suggest, 'Casa/Atrizes');
+  const known = Object.fromEntries(d.known.map((x) => [x.path, x]));
+  assert.deepEqual(known['Casa/Atrizes/souza, ana (videos)'], { path: 'Casa/Atrizes/souza, ana (videos)', people: ['Ana Souza'], files: 2, unmarked: 2 });
+  assert.deepEqual(known['Casa/Ana Souza e Bia'].people, ['Ana Souza', 'Bia']);
+  assert.deepEqual(d.maybe.map((x) => [x.path, x.name, x.files]), [['Casa/Atrizes/Dora Reis', 'Dora Reis', 1]]);
+  const c = { base: 'Casa/Atrizes', scope: 'Casa', rule: 'mais', shortcuts: true, skip: [], neu: ['Casa/Atrizes/Dora Reis'] };
+  const pl = await call('manager/organize?action=plan', c);
+  assert.deepEqual([pl.moves, pl.marks, pl.newPeople], [2, 5, 1], JSON.stringify(pl.sample));
+  await call('manager/organize?action=apply', { id: pl.id });
+  const r = await finish(); assert.equal(r.result.failed, 0, JSON.stringify(r.result.errors));
+  const home = 'Casa/Atrizes/souza, ana (videos)';
+  for (const p of [`${home}/x1.mp4`, `${home}/viagem/x2.mp4`, `${home}/solto.mp4`, 'Casa/Atrizes/Bia/solto2.mp4', 'Casa/Atrizes/Bia/y1.mp4', 'Casa/Ana Souza e Bia/duas.mp4']) assert.ok(has(p) && !link(p), p);
+  assert.ok(link(`${home}/solto2.mp4`) && link('Casa/Atrizes/Bia/duas.mp4') && link(`${home}/duas.mp4`));
+  assert.ok(!has('Casa/Atrizes/Ana Souza'));
+  assert.deepEqual((await call('list?path=Casa/Atrizes/Dora%20Reis')).entries[0].tags, ['Dora Reis']);
+  const again = await call('manager/organize?action=plan', c); assert.deepEqual([again.moves, again.links, again.drop, again.marks], [0, 0, 0, 0]);
+  // desmarcou depois: a pasta não marca de novo
+  await call('tags', { paths: [`${home}/x1.mp4`], remove: ['Ana Souza'] });
+  assert.equal((await call('manager/organize?action=plan', c)).marks, 0);
+  await call('manager/organize?action=undo', { id: r.last.id }); await finish();
+  assert.ok(has('Casa/solto.mp4') && has('Casa/solto2.mp4') && !has(`${home}/duas.mp4`));
+  assert.equal((await call('list?path=Casa/Atrizes/Bia')).entries[0].tags, undefined);
+  assert.ok(!(await call('tags')).tags.some((x) => x.name === 'Dora Reis'));
+  // desligada a opção, a pasta de fora da escolhida não conta
+  assert.equal((await call('manager/organize?action=plan', { ...c, neu: [], existing: false })).kept, 0);
 });

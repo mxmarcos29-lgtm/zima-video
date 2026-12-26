@@ -191,10 +191,10 @@ const Manager = (() => {
 
   // ===================================================================== duplicatas
   const Dups = {
-    shortcut: store.get('dupShortcut', false),
+    shortcut: store.get('dupShortcut', false), tag: '',
     async draw(body, given) {
       const my = seq; let d = given;
-      if (!d) { try { d = await api('manager/dups'); } catch (e) { if (my === seq) problem(body, e, () => go('dups')); return; } }
+      if (!d) { try { d = await api('manager/dups', this.tag ? { tag: this.tag } : {}); } catch (e) { if (my === seq) problem(body, e, () => go('dups')); return; } }
       if (my !== seq || !openFlag) return;
       body.innerHTML = '';
       const head = el('div', 'cz-box'); body.appendChild(head);
@@ -213,11 +213,18 @@ const Manager = (() => {
       if (d.equal && d.equal.files) {
         const all = el('button', 'btn primary', `${icon('delete')}Apagar as ${d.equal.files.toLocaleString('pt-BR')} cópias idênticas (${size(d.equal.size)})`);
         if (d.equal.files === 1) all.innerHTML = `${icon('delete')}Apagar a cópia idêntica (${size(d.equal.size)})`;
-        all.onclick = () => confirm('Apagar as cópias idênticas?', `${n1(d.equal.files, 'arquivo vai', 'arquivos vão')} para a Lixeira. De cada grupo fica um. O espaço só é liberado quando a Lixeira for esvaziada.`, 'Mover para a Lixeira', () => this.resolve(body, { allEqual: true }));
+        all.onclick = () => confirm('Apagar as cópias idênticas?', `${n1(d.equal.files, 'arquivo vai', 'arquivos vão')} para a Lixeira. De cada grupo${this.tag ? ` com ${esc(this.tag)}` : ''} fica um. O espaço só é liberado quando a Lixeira for esvaziada.`, 'Mover para a Lixeira', () => this.resolve(body, { allEqual: true }));
         acts.appendChild(all);
       }
       if (d.ignored) { const f = el('button', 'btn', 'Rever os que marquei como diferentes'); f.onclick = async () => { try { await post('dups', 'forget-ignored', {}); toast('Voltam a aparecer na próxima busca'); go('dups'); } catch (e) { toast(e.message); } }; acts.appendChild(f); }
-      if (!d.groups.length) return;
+      // filtro por pessoa
+      if (d.people && d.people.length) {
+        const f = el('div', 'mg-seg mg-who');
+        const chip = (tag, html) => { const b = el('button', 'chip' + (this.tag === tag ? ' active' : ''), html); b.onclick = () => { this.tag = tag; go('dups'); }; f.appendChild(b); };
+        chip('', 'Todas as pessoas'); for (const x of d.people.slice(0, 60)) chip(x.name, `${esc(x.name)} <small>${x.count}</small>`);
+        body.appendChild(f);
+      }
+      if (!d.groups.length) { if (this.tag) body.appendChild(el('div', 'cz-box pp-note', `Nenhuma duplicata com ${esc(this.tag)}.`)); return; }
       const c = el('label', 'cz-check', `<input type="checkbox"${this.shortcut ? ' checked' : ''}> <span>Deixar um atalho no lugar do que for apagado, quando estiver em outra pasta</span>`);
       $('input', c).onchange = (e) => { this.shortcut = e.target.checked; store.set('dupShortcut', this.shortcut); };
       head.appendChild(c);
@@ -228,7 +235,7 @@ const Manager = (() => {
       const box = el('div', 'cz-box mg-group'); const eq = g.kind === 'igual';
       // cópias idênticas já vêm com a sugestão marcada; nos parecidos quem decide é a pessoa
       const out = new Set(eq ? g.items.slice(1).map((x) => x.path) : []);
-      box.appendChild(el('div', 'mg-gh', `<b>${eq ? 'Cópias idênticas' : 'Mesmo vídeo, qualidade diferente'}</b><span>${eq ? 'conteúdo igual' : 'confira antes de apagar'}</span>`));
+      box.appendChild(el('div', 'mg-gh', `<b>${eq ? 'Cópias idênticas' : 'Mesmo vídeo, qualidade diferente'}</b><span${!eq && g.who === 'other' ? ' class="mg-diff"' : ''}>${eq ? 'conteúdo igual' : g.who === 'other' ? 'pessoas diferentes marcadas: confira' : g.who === 'same' ? 'mesma pessoa · confira antes de apagar' : 'confira antes de apagar'}</span>`));
       const btn = el('button', 'btn danger');
       const upd = () => {
         const rm = g.items.filter((x) => out.has(x.path)); btn.disabled = !rm.length;
@@ -264,7 +271,7 @@ const Manager = (() => {
     async resolve(body, req, box) {
       const my = seq; if (box) box.classList.add('mg-busy');
       try {
-        const r = await post('dups', 'resolve', { ...req, shortcut: this.shortcut });
+        const r = await post('dups', 'resolve', { ...req, shortcut: this.shortcut, tag: this.tag });
         if (r.errors && r.errors.length) toast(r.errors.slice(0, 2).join(' · '), null, null, 6000);
         else toast(`${n1(r.deleted, 'arquivo na Lixeira', 'arquivos na Lixeira')} (${size(r.freed)})${r.links ? ` · ${n1(r.links, 'atalho criado', 'atalhos criados')}` : ''}`);
         reloadLists();
@@ -276,7 +283,7 @@ const Manager = (() => {
 
   // ===================================================================== organizar em pastas
   const Org = {
-    cfg: null, plan: null, seen: null,
+    cfg: null, plan: null, seen: null, found: null,
     async draw(body) {
       const my = seq; let s;
       try { s = await api('manager/organize'); } catch (e) { if (my === seq) problem(body, e, () => go('org')); return; }
@@ -287,19 +294,20 @@ const Manager = (() => {
         $('.btn', body).onclick = async (ev) => { ev.target.disabled = true; try { await post('organize', 'stop', {}); } catch (e) { toast(e.message); } };
         later(800, () => this.draw(body)); return;
       }
-      if (this.seen === 'run') { this.seen = s; this.plan = null; await sync(); reloadLists(); if (my !== seq) return; }
+      if (this.seen === 'run') { this.seen = s; this.plan = null; this.found = null; await sync(); reloadLists(); if (my !== seq) return; }
       if (!this.cfg) this.cfg = s.cfg || { base: '', scope: '', rule: 'mais', shortcuts: true, skip: [] };
+      this.cfg = { existing: true, mark: true, off: [], neu: [], ...this.cfg };
       body.innerHTML = '';
       if (this.seen && s.error) body.appendChild(el('div', 'cz-box mg-gapb', `<div class="cz-big">Parou com erro</div><div class="cz-err">${esc(s.error)}</div>`));
       else if (this.seen && s.result) {
-        const r = s.result; const t = r.kind === 'desfazer' ? `${n1(r.moved, 'arquivo devolvido', 'arquivos devolvidos')} ao lugar de antes` : `${n1(r.moved, 'arquivo organizado', 'arquivos organizados')}${r.links ? ` e ${n1(r.links, 'atalho criado', 'atalhos criados')}` : ''}`;
+        const r = s.result; const t = r.kind === 'desfazer' ? `${n1(r.moved, 'arquivo devolvido', 'arquivos devolvidos')} ao lugar de antes` : `${n1(r.moved, 'arquivo organizado', 'arquivos organizados')}${r.links ? ` e ${n1(r.links, 'atalho criado', 'atalhos criados')}` : ''}${r.marks ? `. ${n1(r.marks, 'vídeo marcado', 'vídeos marcados')} com a pessoa da pasta` : ''}`;
         body.appendChild(el('div', 'cz-box mg-gapb', `<div class="cz-big">${r.stopped ? 'Parado: ' : ''}${t}</div>${r.failed ? `<div class="cz-err">${n1(r.failed, 'arquivo ficou', 'arquivos ficaram')} como estava: ${r.errors.slice(0, 5).map(esc).join('<br>')}</div>` : ''}`));
       }
       if (s.last) {
         const l = s.last;
-        const u = el('div', 'cz-box mg-gapb mg-undo', `<div><b>Última organização: ${esc(fmtDate(l.at))}</b><div class="pp-note">${n1(l.moves, 'arquivo', 'arquivos')} e ${n1(l.links, 'atalho', 'atalhos')} em ${esc(l.base)}</div></div>`);
+        const u = el('div', 'cz-box mg-gapb mg-undo', `<div><b>Última organização: ${esc(fmtDate(l.at))}</b><div class="pp-note">${n1(l.moves, 'arquivo', 'arquivos')} e ${n1(l.links, 'atalho', 'atalhos')} em ${esc(l.base)}${l.marks ? ` · ${n1(l.marks, 'marcação', 'marcações')} de pessoa` : ''}</div></div>`);
         const b = el('button', 'btn', `${icon('replay')}Desfazer`);
-        b.onclick = () => confirm('Desfazer a última organização?', 'Os arquivos voltam para as pastas de antes e os atalhos criados são retirados. Pessoas, tags e visualizações continuam.', 'Desfazer', () => this.act(body, 'undo', { id: l.id }), 'replay', false);
+        b.onclick = () => confirm('Desfazer a última organização?', 'Os arquivos voltam para as pastas de antes e saem os atalhos e as marcações de pessoa criados nela. As outras pessoas, tags e visualizações continuam.', 'Desfazer', () => this.act(body, 'undo', { id: l.id }), 'replay', false);
         u.appendChild(b); body.appendChild(u);
       }
       const form = el('div', 'cz-box'); body.append(form, this.out = el('div', 'mg-plan')); this.form(form, body);
@@ -313,6 +321,7 @@ const Manager = (() => {
       pick('Onde ficam as pastas das pessoas', c.base, 'Escolher pasta…', () => pickDir('Onde ficam as pastas das pessoas', c.base || B.path, false, (p) => { c.base = p; changed(); }));
       pick('Quais vídeos organizar', c.scope, 'Toda a biblioteca', () => pickDir('Quais vídeos organizar', c.scope, true, (p) => { c.scope = p; changed(); }));
       pick('Pessoas que ficam de fora', c.skip.length > 3 ? n1(c.skip.length, 'pessoa', 'pessoas') : c.skip.join(', '), 'Nenhuma', () => skipSheet(c, changed));
+      f.appendChild(this.dirs = el('div', 'mg-have')); this.have(body, changed);
       const g = el('div', 'cz-g', '<div class="cz-t">Vídeo com mais de uma pessoa fica na pasta de</div>'); const o = el('div', 'cz-opts');
       for (const [k, t, d] of [['mais', 'Quem tem mais vídeos', 'Menos pastas pequenas'], ['fav', 'Pessoa favorita primeiro', 'Sem favorita, vale quem tem mais vídeos']]) {
         const b = el('button', 'cz-o' + (c.rule === k ? ' on' : ''), `<b>${t}</b><small>${d}</small>`); b.onclick = () => { c.rule = k; changed(); }; o.appendChild(b);
@@ -328,15 +337,42 @@ const Manager = (() => {
       };
       a.appendChild(b); f.appendChild(a);
     },
+    // pastas que já são de uma pessoa (pelo nome) e as vizinhas que talvez sejam
+    async have(body, changed) {
+      const c = this.cfg; const box = this.dirs;
+      if (!this.found || this.found.base !== c.base) {
+        box.innerHTML = '<div class="pp-note">Procurando pastas que já são de pessoas…</div>'; let r;
+        try { r = await post('organize', 'detect', { base: c.base }); } catch (e) { box.innerHTML = `<div class="cz-err">${esc(e.message)}</div>`; return; }
+        if (box !== this.dirs || !box.isConnected) return;
+        this.found = { ...r, base: c.base };
+        if (!c.base && r.suggest) { c.base = r.suggest; this.found = null; changed(); return; } // onde já há mais pastas de pessoas
+      }
+      const d = this.found; box.innerHTML = '';
+      const on = d.known.filter((x) => !c.off.includes(x.path)); const neu = d.maybe.filter((x) => c.neu.includes(x.path));
+      const check = (key, html) => { const l = el('label', 'cz-check', `<input type="checkbox"${c[key] ? ' checked' : ''}> <span>${html}</span>`); $('input', l).onchange = (e) => { c[key] = e.target.checked; changed(); }; box.appendChild(l); };
+      if (!d.known.length && !d.maybe.length) return;
+      box.appendChild(el('div', 'cz-t', 'Pastas que já existem'));
+      check('existing', 'Aproveitar as pastas que já são de uma pessoa: o que está nelas não sai do lugar, e os vídeos novos dela vão para lá');
+      if (!c.existing) return;
+      const sum = (l, k) => l.reduce((a, x) => a + x[k], 0);
+      const row = (t, sub, fn) => { const b = el('button', 'mg-pick', `<b>${t}</b><small>${sub}</small>${icon('right')}`); b.onclick = fn; box.appendChild(b); };
+      if (d.known.length) row(`${n1(on.length, 'pasta reconhecida', 'pastas reconhecidas')}`, `${n1(sum(on, 'files'), 'vídeo já separado', 'vídeos já separados')}${sum(on, 'unmarked') ? `, ${sum(on, 'unmarked').toLocaleString('pt-BR')} sem a pessoa marcada` : ''}. Toque para conferir`,
+        () => folderSheet('Pastas reconhecidas', 'Desligue as que não são da pessoa.', d.known, (x) => `${x.people.join(' e ')} · ${n1(x.files, 'vídeo', 'vídeos')}`, new Set(on.map((x) => x.path)), (s) => { c.off = d.known.filter((x) => !s.has(x.path)).map((x) => x.path); changed(); }));
+      if (d.maybe.length) row(neu.length ? `${n1(neu.length, 'pasta nova', 'pastas novas')} de pessoa` : `${n1(d.maybe.length, 'pasta', 'pastas')} ${d.maybe.length === 1 ? 'pode' : 'podem'} ser de pessoas que ainda não estão no app`, neu.length ? neu.slice(0, 4).map((x) => esc(x.name)).join(', ') + (neu.length > 4 ? '…' : '') : 'Toque para escolher quais são',
+        () => folderSheet('Quais são de pessoas?', 'Ligue as pastas que têm o nome de uma pessoa. Ela é criada no app com esse nome.', d.maybe, (x) => `${n1(x.files, 'vídeo', 'vídeos')} · ${dirname(x.path)}`, new Set(neu.map((x) => x.path)), (s) => { c.neu = [...s]; changed(); }));
+      if (sum(on, 'unmarked') || neu.length) check('mark', 'Marcar a pessoa da pasta nos vídeos que ainda não têm');
+    },
     preview(body) {
       const p = this.plan; const out = this.out; out.innerHTML = '';
-      const nothing = !p.moves && !p.links && !p.drop;
+      const nothing = !p.moves && !p.links && !p.drop && !p.marks;
       const k = el('div', 'cz-kpis', `<div class="cz-kpi"><small>Vídeos a mover</small><b>${p.moves.toLocaleString('pt-BR')}</b><span>${esc(size(p.size))}</span></div>
         <div class="cz-kpi"><small>Atalhos a criar</small><b>${p.links.toLocaleString('pt-BR')}</b><span>não ocupam espaço</span></div>
         <div class="cz-kpi"><small>Já no lugar certo</small><b>${p.stay.toLocaleString('pt-BR')}</b><span>${n1(p.people.length, 'pessoa', 'pessoas')}</span></div>`);
       out.appendChild(k);
       const notes = [];
       if (!p.canLink && this.cfg.shortcuts) notes.push('<b>Este disco não aceita atalhos</b> (comum em discos formatados para Windows, como exFAT). Os vídeos com mais de uma pessoa ficam só na pasta principal, mas continuam aparecendo na página de cada pessoa no app.');
+      if (p.kept) notes.push(`${n1(p.kept, 'vídeo já está', 'vídeos já estão')} separado${p.kept === 1 ? '' : 's'} em outras pastas de pessoas e não ${p.kept === 1 ? 'sai' : 'saem'} do lugar.`);
+      if (p.marks) notes.push(`${n1(p.marks, 'vídeo ganha', 'vídeos ganham')} a marcação da pessoa da pasta${p.newPeople ? `, com ${n1(p.newPeople, 'pessoa nova', 'pessoas novas')} no app` : ''}.`);
       if (p.otherDisk) notes.push(`${n1(p.otherDisk, 'vídeo está', 'vídeos estão')} em outro disco e não ${p.otherDisk === 1 ? 'será movido' : 'serão movidos'}. Para organizar esses, escolha uma pasta naquele disco.`);
       if (p.noPerson) notes.push(`${n1(p.noPerson, 'arquivo sem pessoa marcada fica', 'arquivos sem pessoa marcada ficam')} onde ${p.noPerson === 1 ? 'está' : 'estão'}.`);
       if (p.subs) notes.push(`${n1(p.subs, 'legenda vai', 'legendas vão')} junto com o vídeo.`);
@@ -344,18 +380,34 @@ const Manager = (() => {
       if (notes.length) out.appendChild(el('div', 'cz-box mg-gapb pp-note', notes.map((n) => `<p>${n}</p>`).join('')));
       if (nothing) { out.appendChild(el('div', 'cz-box', '<div class="cz-big">Tudo já está organizado</div>')); return; }
       const go1 = el('button', 'btn primary', `Organizar ${n1(p.moves, 'vídeo', 'vídeos')}`);
-      if (!p.moves) go1.textContent = 'Atualizar os atalhos';
-      go1.onclick = () => confirm('Organizar agora?', `${n1(p.moves, 'vídeo vai', 'vídeos vão')} para as pastas das pessoas em ${esc(p.base)}${p.links ? `, com ${n1(p.links, 'atalho', 'atalhos')}` : ''}. Dá para desfazer depois.`, 'Organizar', () => this.act(body, 'apply', { id: p.id }), 'move', false);
+      if (!p.moves) go1.textContent = !p.marks ? 'Atualizar os atalhos' : p.links || p.drop ? 'Marcar pessoas e atualizar atalhos' : `Marcar pessoas em ${n1(p.marks, 'vídeo', 'vídeos')}`;
+      go1.onclick = () => confirm('Organizar agora?', `${esc([p.moves ? `${n1(p.moves, 'vídeo vai', 'vídeos vão')} para as pastas das pessoas` : '', p.links ? n1(p.links, 'atalho criado', 'atalhos criados') : '', p.marks ? `${n1(p.marks, 'vídeo marcado', 'vídeos marcados')} com a pessoa da pasta` : ''].filter(Boolean).join(', ') || 'Atalhos antigos saem')}. Dá para desfazer depois.`, 'Organizar', () => this.act(body, 'apply', { id: p.id }), 'move', false);
       const bar1 = el('div', 'pp-actions mg-gapb'); bar1.appendChild(go1); out.appendChild(bar1);
       const box = el('div', 'cz-box mg-gapb', '<div class="cz-t">Pastas</div>'); const ul = el('div', 'mg-ppl');
-      for (const x of p.people.slice(0, 200)) ul.appendChild(el('div', 'mg-pp', `${Tags.dot(Tags.byName[x.name] || { name: x.name }, 'tag-dot mg-dot')}<b>${esc(x.folder)}</b><span>${[x.moves ? n1(x.moves, 'vídeo entra', 'vídeos entram') : '', x.links ? n1(x.links, 'atalho', 'atalhos') : '', x.stay ? `${x.stay} já lá` : ''].filter(Boolean).join(' · ')}</span>`));
+      for (const x of p.people.slice(0, 200)) ul.appendChild(el('div', 'mg-pp', `${Tags.dot(Tags.byName[x.name] || { name: x.name }, 'tag-dot mg-dot')}<b title="${esc(x.folder)}">${esc(x.name)}<small>${esc(x.folder)}</small></b><span>${[x.moves ? n1(x.moves, 'vídeo entra', 'vídeos entram') : '', x.links ? n1(x.links, 'atalho', 'atalhos') : '', x.stay ? `${x.stay} já lá` : ''].filter(Boolean).join(' · ')}</span>`));
       box.appendChild(ul); out.appendChild(box);
       const ex = el('div', 'cz-box', `<div class="cz-t">Como vai ficar${p.sample.length < p.moves ? ` (primeiros ${p.sample.length})` : ''}</div>`); const L = el('div', 'mg-sample');
       for (const x of p.sample) L.appendChild(el('div', 'mg-s', `<b>${esc(basename(x.to))}</b><small>${x.from === x.to ? 'fica em' : `${esc(dirname(x.from))} →`} <em>${esc(dirname(x.to))}</em></small>${x.links.map((l) => `<small>${icon('link')}atalho em ${esc(dirname(l))}</small>`).join('')}`));
-      ex.appendChild(L); out.appendChild(ex);
+      if (p.sample.length) { ex.appendChild(L); out.appendChild(ex); }
+      if (p.markSample.length) {
+        const mk = el('div', 'cz-box mg-gap', `<div class="cz-t">Pessoas que serão marcadas${p.markSample.length < p.marks ? ` (primeiros ${p.markSample.length})` : ''}</div>`); const M = el('div', 'mg-sample');
+        for (const x of p.markSample) M.appendChild(el('div', 'mg-s', `<b>${esc(basename(x.path))}</b><small>${esc(dirname(x.path))} · <em>${esc(x.people.join(', '))}</em></small>`));
+        mk.appendChild(M); out.appendChild(mk);
+      }
     },
     async act(body, action, req) { try { this.seen = 'run'; await post('organize', action, req); go('org'); } catch (e) { this.seen = null; toast(e.message, null, null, 5000); } },
   };
+  // lista de pastas com liga/desliga
+  function folderSheet(title, note, items, sub, on, done) {
+    Sheet.open((b) => {
+      Sheet.header(b, title); b.appendChild(el('div', 'sheet-note', note));
+      Sheet.row(b, { ico: 'check', label: 'Pronto', onClick: () => { Sheet.close(); done(on); } }).classList.add('pp-pick-row');
+      for (const x of items) {
+        const r = Sheet.row(b, { label: basename(x.path), toggle: true, on: on.has(x.path), onClick: () => { const v = !on.has(x.path); if (v) on.add(x.path); else on.delete(x.path); r.classList.toggle('on', v); } });
+        r.title = x.path; $('.lbl', r).appendChild(el('small', 'mg-sub', esc(sub(x))));
+      }
+    });
+  }
   // escolher uma pasta (navegando); `all` permite escolher a biblioteca inteira
   async function pickDir(title, cur, all, done) {
     let dirs = [];

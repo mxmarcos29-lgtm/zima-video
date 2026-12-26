@@ -6,7 +6,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { norm, HttpError, saveJSON, loadJSON, ptSort } = require('./common');
+const { norm, HttpError, saveJSON, loadJSON, ptSort, tagKey, findTag, cleanTagName } = require('./common');
 
 module.exports = (S) => {
   const { ROOT, CACHE, DATA_DIR, statSafe, exists, relOf, resolveSafe, underRel, parentRel, linkMap } = S;
@@ -328,10 +328,10 @@ module.exports = (S) => {
       // --- mesmo vídeo em outra qualidade
       const vids = [...sizes].filter(([r, f]) => f.t === 'video' && f.s && !twin.has(r)).map(([r]) => r);
       dup.stage = 'Lendo a duração dos vídeos'; dup.total = vids.length; dup.done = 0;
-      const meta = [];
+      const meta = []; const ppl = await tagReader('people');
       for (let i = 0; i < vids.length; i += 4) {
         await quiet();
-        await Promise.all(vids.slice(i, i + 4).map(async (rel) => { try { const info = await S.probe(absOf(rel)); if (info.video && info.duration >= 3) meta.push({ rel, d: info.duration, info }); } catch { /* defeito */ } dup.done++; }));
+        await Promise.all(vids.slice(i, i + 4).map(async (rel) => { try { const info = await S.probe(absOf(rel)); if (info.video && info.duration >= 3) meta.push({ rel, d: info.duration, info, who: ppl.of(rel) }); } catch { /* defeito */ } dup.done++; }));
       }
       meta.sort((a, b) => a.d - b.d);
       const near = (a, b) => Math.abs(a.d - b.d) <= Math.min(2, Math.max(0.6, a.d * 0.004));
@@ -351,9 +351,13 @@ module.exports = (S) => {
           if (++ops % 2000 === 0) { await breathe(); stopped(); }
           const ra = a.info.video.width / a.info.video.height; const rb = b.info.video.width / b.info.video.height;
           if (Math.abs(ra / rb - 1) > 0.05 || ignored.has(pairKey(a.rel, b.rel))) continue;
+          // pessoas marcadas também contam: se são outras, só vale com a imagem praticamente idêntica (e, sem
+          // miniaturas que confirmem, nem compara: poupa a leitura dos dois vídeos)
+          const other = a.who.length && b.who.length && !a.who.some((x) => b.who.includes(x));
           // peneira: vídeos curtos (ou sem miniaturas) têm pouco para decidir, então vão direto para a confirmação
           const l = a.fp && b.fp ? likeness(a.fp, b.fp) : { n: 0, score: 0 }; const l2 = a.fp && b.fp ? likeness(b.fp, a.fp) : l;
           if (Math.min(l.n, l2.n) >= 15 && Math.max(l.score, l2.score) < 0.35) continue;
+          if (other && (Math.min(l.n, l2.n) < 5 || Math.max(l.score, l2.score) < 0.7)) continue;
           const k = Math.min(gridOf(a.d), gridOf(b.d));
           try {
             await quiet();
@@ -362,7 +366,7 @@ module.exports = (S) => {
             const pb = await motionPrint(b.rel, k).catch(() => { b.bad = true; }); if (!pb) continue;
             const m = sameMotion(pa, pb);
             if (process.env.DUP_DEBUG) console.log('[dup]', base(a.rel), '×', base(b.rel), l.score.toFixed(2), l.n, m);
-            if (m.n >= 4 && m.mid >= 0.8 && m.low >= 0.6) up.set(find(b.rel), find(a.rel));
+            if (other ? m.n >= 8 && m.mid >= 0.95 && m.low >= 0.9 : m.n >= 4 && m.mid >= 0.8 && m.low >= 0.6) up.set(find(b.rel), find(a.rel));
           } catch (e) { if (e.message === 'parado') throw e; }
         }
       }
@@ -383,7 +387,7 @@ module.exports = (S) => {
     for (const k of Object.keys(fpDb)) { const [, ...r] = k.split('|'); const rel = r.slice(0, -2).join('|'); if (!sizes.has(rel)) delete fpDb[k]; }
     await saveJSON(FP_FILE, fpDb);
   }
-  async function dupGroups(max = Infinity) {
+  async function dupGroups(max = Infinity, tag = '') {
     const db = await loadDup(); const favs = new Set((await S.loadFavorites()).map((f) => f.path)); const out = [];
     const st = new Map();
     const all = [...new Set(db.groups.flatMap((g) => g.paths))];
@@ -393,7 +397,11 @@ module.exports = (S) => {
     }
     // primeiro os que mais ocupam espaço
     const waste = (g) => { const s = g.paths.map((p) => (st.get(p) || { size: 0 }).size); return s.reduce((a, x) => a + x, 0) - Math.max(...s); };
-    const order = db.groups.filter((g) => g.paths.filter((p) => st.has(p)).length > 1).map((g) => [waste(g), g]).sort((a, b) => b[0] - a[0]);
+    const n = new Map(); // em quantos grupos cada pessoa aparece (filtro da tela)
+    const live = db.groups.filter((g) => g.paths.filter((p) => st.has(p)).length > 1);
+    for (const g of live) for (const x of new Set(g.paths.flatMap((p) => S.tagsOf(p) || []))) n.set(x, (n.get(x) || 0) + 1);
+    out.people = [...n].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || ptSort(a.name, b.name));
+    const order = live.filter((g) => !tag || g.paths.some((p) => (S.tagsOf(p) || []).includes(tag))).filter((g) => g.paths.filter((p) => st.has(p)).length > 1).map((g) => [waste(g), g]).sort((a, b) => b[0] - a[0]);
     out.total = order.length; out.waste = order.reduce((a, x) => a + x[0], 0);
     out.equal = order.filter(([, g]) => g.kind === 'igual').reduce((a, [w, g]) => ({ groups: a.groups + 1, files: a.files + g.paths.filter((p) => st.has(p)).length - 1, size: a.size + w }), { groups: 0, files: 0, size: 0 });
     for (const [, g] of order.slice(0, max)) {
@@ -411,16 +419,17 @@ module.exports = (S) => {
       // o que já está marcado, assistido ou favorito e, por fim, o mais antigo
       const worth = (x) => ((x.tags || []).length + (x.labels || []).length) * 4 + (x.fav ? 6 : 0) + Math.min(3, (x.views && x.views.n) || 0);
       list.sort((a, b) => ((b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0)) || b.size - a.size || worth(b) - worth(a) || a.mtime - b.mtime || a.path.length - b.path.length);
-      out.push({ kind: g.kind, items: list, waste: list.slice(1).reduce((a, x) => a + x.size, 0) });
+      const who = list.map((x) => x.tags || []); const both = who.filter((x) => x.length);
+      out.push({ kind: g.kind, who: both.length < 2 ? '' : both.every((x) => x.some((t) => both[0].includes(t))) ? 'same' : 'other', items: list, waste: list.slice(1).reduce((a, x) => a + x.size, 0) });
     }
     return out;
   }
   const dupStatus = () => ({ running: dup.running, stage: dup.stage, done: dup.done, total: dup.total, error: dup.error, waiting: dup.running && S.watching() });
-  async function dups() {
+  async function dups(tag = '') {
     const db = await loadDup();
     if (dup.running) return { ...dupStatus(), at: db.at, groups: [] };
-    const groups = await dupGroups(200);
-    return { ...dupStatus(), at: db.at, groups, more: groups.total - groups.length, waste: groups.waste, ignored: db.ignored.length, equal: groups.equal };
+    const groups = await dupGroups(200, tag);
+    return { ...dupStatus(), at: db.at, tag, people: groups.people, groups, more: groups.total - groups.length, waste: groups.waste, ignored: db.ignored.length, equal: groups.equal };
   }
   async function dupAction(action, b) {
     const db = await loadDup();
@@ -440,7 +449,7 @@ module.exports = (S) => {
     if (action === 'resolve') {
       let list = b.items || [];
       // "todas as cópias idênticas": o servidor escolhe, com a mesma sugestão mostrada na tela
-      if (b.allEqual) list = (await dupGroups()).filter((g) => g.kind === 'igual').map((g) => ({ keep: g.items[0].path, remove: g.items.slice(1).map((x) => x.path) }));
+      if (b.allEqual) list = (await dupGroups(Infinity, String(b.tag || ''))).filter((g) => g.kind === 'igual').map((g) => ({ keep: g.items[0].path, remove: g.items.slice(1).map((x) => x.path) }));
       const del = []; const errors = []; const heirs = [];
       for (const it of list) {
         const g = db.groups.find((x) => x.paths.includes(it.keep));
@@ -451,7 +460,7 @@ module.exports = (S) => {
         if (!ks || !ks.isFile()) { errors.push(`${base(it.keep)}: não existe mais`); continue; }
         for (const p of remove) { if (await fsp.lstat(absOf(p)).then((s) => s.isFile(), () => false)) { del.push(p); heirs.push([p, it.keep]); } }
       }
-      if (!del.length) { if (errors.length) throw new HttpError(404, errors[0]); return dups(); }
+      if (!del.length) { if (errors.length) throw new HttpError(404, errors[0]); return dups(String(b.tag || '')); }
       await inherit(heirs);
       const size = (await Promise.all(del.map((p) => statSafe(absOf(p))))).reduce((a, s) => a + (s ? s.size : 0), 0);
       const r = await S.fsAction('delete', { paths: del });
@@ -465,7 +474,7 @@ module.exports = (S) => {
       }
       for (const p of r.deleted) sizes.delete(p);
       S.refresh([]);
-      return { ...(await dups()), deleted: r.deleted.length, freed: size, links, errors: [...errors, ...r.errors] };
+      return { ...(await dups(String(b.tag || ''))), deleted: r.deleted.length, freed: size, links, errors: [...errors, ...r.errors] };
     }
     throw new HttpError(404, 'Ação desconhecida');
   }
@@ -509,6 +518,65 @@ module.exports = (S) => {
   }
   const low = (s) => s.normalize('NFC').toLowerCase();
 
+  // Pastas que JÁ são de uma pessoa, em qualquer lugar da biblioteca: o nome da pasta é o da pessoa ou um apelido
+  // ("Ana Souza", "ana.souza", "Souza, Ana", "Ana Souza (videos)"), ou de várias ("Ana e Bia").
+  const FILLER = new Set('video videos foto fotos filme filmes pasta hd fullhd 4k colecao completo completos novo novos arquivos pack packs diversos outros'.split(' '));
+  const core = (name) => tagKey(name.replace(/[([{][^)\]}]*[)\]}]/g, ' ')).split(' ').filter((w) => w && !FILLER.has(w) && !/^\d+$/.test(w));
+  const personName = (dir) => cleanTagName(base(dir).replace(/[([{][^)\]}]*[)\]}]/g, ' ').replace(/[._]+/g, ' ').trim() || base(dir));
+  function nameResolver(db) {
+    const keys = new Map(); const sorted = new Map();
+    const add = (n, tag) => { const k = tagKey(n); if (!k) return; if (!keys.has(k)) keys.set(k, tag); const w = k.split(' '); if (w.length > 1) { const s = w.sort().join(' '); if (!sorted.has(s)) sorted.set(s, tag); } };
+    for (const n of Object.keys(db.tags)) add(n, n);
+    for (const [n, v] of Object.entries(db.tags)) for (const a of v.aliases || []) add(a, n);
+    const one = (n) => { const k = tagKey(n); const c = core(n); return keys.get(k) || sorted.get(k.split(' ').sort().join(' ')) || keys.get(c.join(' ')) || (c.length > 1 && sorted.get(c.sort().join(' '))) || null; };
+    return (n) => {
+      const p = one(n); if (p) return [p];
+      const parts = n.split(/\s+(?:e|and|x|com|with|feat\.?|ft\.?)\s+|\s*[&,+]\s*/i).filter(Boolean); if (parts.length < 2) return null;
+      const l = parts.map(one); return l.every(Boolean) ? [...new Set(l)] : null;
+    };
+  }
+  // dirs: pasta -> [pessoas]; whoIn(caminho): a pasta de pessoa mais próxima acima dele; livesWith: já está numa pasta dela
+  async function folderReader(db, cfg, baseRel, byDir) {
+    const all = (await S.freshIndex()).filter((it) => it.d).map((it) => it.p);
+    const off = new Set(cfg.off); const neu = new Set(cfg.neu); const resolve = nameResolver(db); const dirs = new Map();
+    for (const d of all) {
+      if (baseRel && underRel(baseRel, d)) continue; // a própria pasta escolhida (ou uma acima dela)
+      const child = baseRel && parentRel(d) === baseRel && byDir ? byDir.get(low(base(d))) : null;
+      if (child) { dirs.set(d, [child]); continue; }
+      if (cfg.existing === false || off.has(d)) continue;
+      const p = resolve(base(d)) || (neu.has(d) ? [findTag(db, personName(d)) || personName(d)] : null);
+      if (p) dirs.set(d, p);
+    }
+    const memo = new Map();
+    const up = (d) => { if (!d) return null; if (!memo.has(d)) memo.set(d, dirs.has(d) ? { dir: d, people: dirs.get(d) } : up(parentRel(d))); return memo.get(d); };
+    const livesWith = (rel, t) => { for (let w = up(parentRel(rel)); w; w = up(parentRel(w.dir))) if (w.people.length === 1 && w.people[0] === t) return true; return false; };
+    return { all, dirs, whoIn: (rel) => up(parentRel(rel)), livesWith };
+  }
+  // o que mostrar antes da prévia: pastas reconhecidas, pastas vizinhas que talvez sejam de pessoas e a sugestão de onde organizar
+  async function detect(cfg) {
+    if (!scannedAt || Date.now() - scannedAt > 60000) await startScan();
+    if (scanErr) throw new HttpError(500, scanErr);
+    const ppl = await tagReader('people'); const labels = await S.loadLabels();
+    let baseRel = relOf(resolveSafe(cfg.base || ''));
+    const fr = await folderReader(ppl.db, { existing: true, off: [], neu: [] }, baseRel);
+    const byParent = new Map();
+    for (const [d, p] of fr.dirs) if (p.length === 1 && parentRel(d)) byParent.set(parentRel(d), (byParent.get(parentRel(d)) || 0) + 1);
+    const suggest = ([...byParent].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0] || [''])[0];
+    const parents = new Set([...byParent].filter(([, n]) => n > 1).map(([d]) => d)); if (baseRel || suggest) parents.add(baseRel || suggest);
+    const holds = new Set(); for (const d of [...fr.dirs.keys(), ...(baseRel ? [baseRel + '/x'] : [])]) for (let x = parentRel(d); x; x = parentRel(x)) holds.add(x);
+    const lk = new Set(Object.keys(labels.tags).map(tagKey)); const maybe = new Map();
+    for (const d of fr.all) if (parents.has(parentRel(d)) && !fr.dirs.has(d) && !holds.has(d) && base(d).length <= 40 && core(base(d)).join('').length > 1 && !lk.has(tagKey(base(d)))) maybe.set(d, 0);
+    const known = new Map([...fr.dirs].map(([d, p]) => [d, { path: d, people: p, files: 0, unmarked: 0 }]));
+    for (const [rel, f] of sizes) {
+      if (!MEDIA.has(f.t)) continue;
+      const w = fr.whoIn(rel);
+      if (w) { const k = known.get(w.dir); k.files++; const l = ppl.of(rel); if (!w.people.every((t) => l.includes(t))) k.unmarked++; continue; }
+      if (maybe.size) for (let d = parentRel(rel); d; d = parentRel(d)) if (maybe.has(d)) { maybe.set(d, maybe.get(d) + 1); break; }
+    }
+    const byPath = (a, b) => ptSort(a.path, b.path);
+    return { suggest, known: [...known.values()].sort(byPath), maybe: [...maybe].filter(([, n]) => n).map(([d, n]) => ({ path: d, name: personName(d), files: n })).sort(byPath).slice(0, 500) };
+  }
+
   async function makePlan(cfg) {
     const baseRel = relOf(resolveSafe(cfg.base || ''));
     if (!baseRel) throw new HttpError(400, 'Escolha onde ficarão as pastas das pessoas');
@@ -522,26 +590,47 @@ module.exports = (S) => {
     const baseMount = await S.mountRoot(path.join(absOf(baseRel), 'x'));
     const mounts = new Map();
     const mountOf = async (dir) => { if (!mounts.has(dir)) mounts.set(dir, await S.mountRoot(path.join(absOf(dir), 'x'))); return mounts.get(dir); };
-    // este disco aceita atalhos? (exFAT, por exemplo, não)
-    let canLink = true;
-    const probeLink = path.join(absOf(baseRel), `.zv-lnk-${crypto.randomBytes(4).toString('hex')}`);
-    try { await fsp.symlink('teste', probeLink); } catch { canLink = false; } finally { await fsp.rm(probeLink, { force: true }).catch(() => {}); }
+    // cada disco aceita atalhos? (exFAT, por exemplo, não). `dir` existe
+    const linkOk = new Map();
+    const linkable = async (dir) => {
+      const m = await mountOf(dir); if (linkOk.has(m)) return linkOk.get(m);
+      const probeLink = path.join(absOf(dir), `.zv-lnk-${crypto.randomBytes(4).toString('hex')}`); let ok = true;
+      try { await fsp.symlink('teste', probeLink); } catch { ok = false; } finally { await fsp.rm(probeLink, { force: true }).catch(() => {}); }
+      linkOk.set(m, ok); return ok;
+    };
+    let canLink = await linkable(baseRel);
 
     // pastas das pessoas (duas pessoas não dividem a mesma pasta)
     const folders = new Map(); const usedDir = new Set();
-    const persons = Object.keys(ppl.db.tags).sort(ptSort);
+    const neu = cfg.existing === false ? [] : cfg.neu.map((d) => findTag(ppl.db, personName(d)) || personName(d));
+    const persons = [...new Set([...Object.keys(ppl.db.tags), ...neu])].sort(ptSort);
     for (const p of persons) { let d = dirName(p); let i = 2; while (usedDir.has(low(d))) d = `${dirName(p)} (${i++})`; usedDir.add(low(d)); folders.set(p, d); }
     const byDir = new Map([...folders].map(([p, d]) => [low(d), p]));
     // pasta já existente com outra grafia de maiúsculas: usa a que existe
     try { for (const n of await fsp.readdir(absOf(baseRel))) { const p = byDir.get(low(n)); if (p) folders.set(p, n); } } catch { /* vazia */ }
-    const total = new Map(); const files = [];
+    const fr = await folderReader(ppl.db, cfg, baseRel, byDir);
+    // o que uma organização anterior já arrumou: se a pessoa foi desmarcada depois, a pasta não a marca de novo
+    const handled = new Set(orgDb.runs.filter((r) => !r.undoneAt).flatMap((r) => [...r.moves.map((m) => m[1]), ...(r.marks || []).map((m) => m[0])]));
+    const total = new Map(); const files = []; const inDir = new Map();
     for (const [rel, f] of sizes) {
       if (!MEDIA.has(f.t)) continue;
-      const l = ppl.of(rel).filter((t) => ppl.db.tags[t]);
+      const own = ppl.of(rel).filter((t) => ppl.db.tags[t]);
+      // vídeo já separado numa pasta de pessoa conta como dela, mesmo sem estar marcado
+      const w = fr.whoIn(rel); const miss = w && !handled.has(rel) ? w.people.filter((t) => !own.includes(t) && !skip.has(t)) : [];
+      const l = miss.length ? [...own, ...miss] : own;
       for (const t of l) total.set(t, (total.get(t) || 0) + 1);
-      files.push([rel, l]);
+      if (w) inDir.set(w.dir, (inDir.get(w.dir) || 0) + 1);
+      files.push([rel, l, miss, w]);
     }
-    const fav = (t) => (ppl.db.tags[t].fav ? 1 : 0);
+    // a pasta de cada pessoa em cada disco: a que já existe (dentro da escolhida, ou a mais cheia); senão, uma nova na escolhida
+    const homes = new Map();
+    for (const [d, p] of fr.dirs) {
+      if (p.length !== 1) continue;
+      const k = `${p[0]}|${await mountOf(d)}`; const score = (parentRel(d) === baseRel ? 1e12 : 0) + (inDir.get(d) || 0); const h = homes.get(k);
+      if (!h || score > h.score) homes.set(k, { d, score });
+    }
+    const homeOf = (t, mount) => { const h = homes.get(`${t}|${mount}`); return h ? h.d : mount === baseMount ? `${baseRel}/${folders.get(t)}` : null; };
+    const fav = (t) => ((ppl.db.tags[t] || {}).fav ? 1 : 0);
     const rank = (a, b) => (rule === 'fav' ? fav(b) - fav(a) : 0) || total.get(b) - total.get(a) || ptSort(a, b);
     const drop = [];
     // nomes já usados em cada pasta de destino (sem diferenciar maiúsculas: Windows)
@@ -566,24 +655,25 @@ module.exports = (S) => {
     for (const [rel, f] of sizes) if (f.t === 'subtitle') { const d = parentRel(rel); if (!subsIn.has(d)) subsIn.set(d, []); subsIn.get(d).push(rel); }
     const linksTo = new Map(); for (const [l, t] of linkMap) { if (!linksTo.has(t)) linksTo.set(t, []); linksTo.get(t).push(l); }
 
-    const moves = []; const links = []; const extra = []; const per = new Map();
-    const P = (t) => { let a = per.get(t); if (!a) per.set(t, a = { name: t, folder: folders.get(t), moves: 0, size: 0, links: 0, stay: 0 }); return a; };
-    const count = { otherDisk: 0, noPerson: 0, stay: 0, size: 0, subs: 0 };
+    const moves = []; const links = []; const extra = []; const marks = []; const per = new Map();
+    const P = (t) => { let a = per.get(t); if (!a) per.set(t, a = { name: t, folder: homeOf(t, baseMount), moves: 0, size: 0, links: 0, stay: 0 }); return a; };
+    const count = { otherDisk: 0, noPerson: 0, stay: 0, size: 0, subs: 0, kept: 0 };
     let k = 0;
-    for (const [rel, all] of files) {
+    for (const [rel, all, miss, w] of files) {
       if (++k % 3000 === 0) await breathe();
-      const inBase = rel.startsWith(baseRel + '/');
-      if (!inBase && scope && !underRel(rel, scope)) continue;
+      if (!rel.startsWith(baseRel + '/') && scope && !underRel(rel, scope)) continue;
       const l = all.filter((t) => !skip.has(t));
       if (!l.length) { if (!all.length) count.noPerson++; continue; }
-      if ((await mountOf(parentRel(rel))) !== baseMount) { count.otherDisk++; continue; }
+      // pasta de alguém que ficou de fora: não se mexe no que está lá
+      if (w && !handled.has(rel) && w.people.every((t) => skip.has(t))) continue;
+      const mount = await mountOf(parentRel(rel));
       // já está na pasta de uma das pessoas dele: fica (organizar de novo não troca nada de lugar)
-      const here = inBase ? byDir.get(low(rel.slice(baseRel.length + 1).split('/')[0])) : null;
-      const stay = here && all.includes(here) && rel.slice(baseRel.length + 1).includes('/');
-      const main = stay ? here : l.slice().sort(rank)[0];
+      const stay = w && w.people.some((t) => all.includes(t));
+      const main = stay ? w.people.find((t) => all.includes(t)) : l.filter((t) => homeOf(t, mount)).sort(rank)[0];
+      if (!main) { count.otherDisk++; continue; }
       let to = rel;
-      if (stay) { P(main).stay++; count.stay++; } else {
-        const dir = `${baseRel}/${folders.get(main)}`;
+      if (stay) { P(main).stay++; count.stay++; if (parentRel(w.dir) !== baseRel) count.kept++; } else {
+        const dir = homeOf(main, mount);
         to = `${dir}/${await reserve(dir, base(rel))}`;
         moves.push([rel, to]); P(main).moves++; P(main).size += sizes.get(rel).s; count.size += sizes.get(rel).s;
         const inh = ppl.inherited(rel).filter((t) => !(ppl.db.items[rel] || []).includes(t));
@@ -597,26 +687,31 @@ module.exports = (S) => {
           moves.push([s, `${dir}/${await reserve(dir, stemTo + rest)}`]); count.subs++;
         }
       }
-      if (!shortcuts || !canLink) continue;
+      if (cfg.mark !== false && miss.length) marks.push([to, miss]);
+      if (!shortcuts) continue;
       for (const t of l) {
-        if (t === main) continue;
-        const dir = `${baseRel}/${folders.get(t)}`;
-        const has = (linksTo.get(rel) || []).find((x) => underRel(x, dir));
-        if (has) continue;
+        if (fr.livesWith(to, t) || (!stay && t === main)) continue;
+        const dir = homeOf(t, mount); if (!dir) continue;
+        if ((linksTo.get(rel) || []).some((x) => fr.livesWith(x, t))) continue;
+        if (!(await linkable(parentRel(rel)))) { canLink = false; continue; }
         links.push([`${dir}/${await reserve(dir, base(to))}`, to]); P(t).links++;
       }
     }
-    // atalhos antigos que não valem mais (a pessoa foi desmarcada, ou o vídeo agora mora nessa pasta)
-    const personOf = new Map(files); const finalOf = new Map(moves);
+    // atalhos antigos que não valem mais (a pessoa foi desmarcada, ou o vídeo agora mora nessa pasta).
+    // Fora da pasta escolhida, só os que o próprio organizador criou
+    const personOf = new Map(files); const finalOf = new Map(moves); const ours = new Set(orgDb.runs.flatMap((r) => r.links.map((x) => x[0])));
     for (const [l, t] of linkMap) {
-      if (!l.startsWith(baseRel + '/') || !l.slice(baseRel.length + 1).includes('/') || !personOf.has(t)) continue;
-      const who = byDir.get(low(l.slice(baseRel.length + 1).split('/')[0]));
-      if (who && (!personOf.get(t).includes(who) || underRel(finalOf.get(t) || t, `${baseRel}/${folders.get(who)}`))) drop.push([l, t]);
+      if (!personOf.has(t) || !(l.startsWith(baseRel + '/') || ours.has(l))) continue;
+      const w = fr.whoIn(l); if (!w || w.people.length !== 1) continue; const who = w.people[0];
+      if (!personOf.get(t).includes(who) || fr.livesWith(finalOf.get(t) || t, who) || parentRel(finalOf.get(t) || t) === parentRel(l)) drop.push([l, t]);
     }
     const movedTo = new Set(moves.map((m) => m[1])); const linksOf = new Map(); for (const [l, t] of links) { if (!linksOf.has(t)) linksOf.set(t, []); linksOf.get(t).push(l); }
-    plan = { id: crypto.randomBytes(6).toString('hex'), at: Date.now(), base: baseRel, moves, links, extra, drop };
+    plan = { id: crypto.randomBytes(6).toString('hex'), at: Date.now(), base: baseRel, moves, links, extra, drop, marks, neu };
+    const known = new Set([...fr.dirs.keys()]);
     return {
       id: plan.id, base: baseRel, scope, canLink, moves: moves.length - count.subs, subs: count.subs, links: links.length, drop: drop.length, ...{ stay: count.stay, otherDisk: count.otherDisk, noPerson: count.noPerson, size: count.size },
+      kept: count.kept, marks: marks.length, folders: known.size, newPeople: neu.filter((n) => !ppl.db.tags[n]).length,
+      markSample: marks.slice(0, 100).map(([p, l]) => ({ path: p, people: l })),
       people: [...per.values()].sort((a, b) => (b.moves + b.links) - (a.moves + a.links) || ptSort(a.name, b.name)),
       sample: [...moves.filter(([a]) => S.typeOf(a) !== 'subtitle').slice(0, 200).map(([from, to]) => ({ from, to, links: linksOf.get(to) || [] })),
         ...links.filter(([, t]) => !movedTo.has(t)).slice(0, 100).map(([l, t]) => ({ from: t, to: t, links: [l] }))].slice(0, 200),
@@ -656,9 +751,9 @@ module.exports = (S) => {
     const db = await loadOrg();
     if (!plan || plan.id !== id || Date.now() - plan.at > 60 * 60000) throw new HttpError(409, 'A prévia ficou velha: veja a prévia de novo');
     const pl = plan;
-    return job('organizar', pl.moves.length + pl.links.length + pl.drop.length, async () => {
+    return job('organizar', pl.moves.length + pl.links.length + pl.drop.length + pl.marks.length, async () => {
       plan = null;
-      const run = { id: pl.id, at: Date.now(), base: pl.base, status: 'fazendo', moves: [], links: [], unlinked: [], dirs: [] };
+      const run = { id: pl.id, at: Date.now(), base: pl.base, status: 'fazendo', moves: [], links: [], unlinked: [], dirs: [], marks: [], people: [] };
       db.runs.push(run); if (db.runs.length > 10) db.runs.shift();
       const errors = [];
       for (const d of new Set([...pl.moves.map((m) => parentRel(m[1])), ...pl.links.map((l) => parentRel(l[0]))])) if (!(await exists(absOf(d)))) run.dirs.push(d);
@@ -671,18 +766,28 @@ module.exports = (S) => {
         run.moves.length = n0; run.moves.push(...ok);
         for (const [, b] of ok) { doneTo.add(b); if (extra.has(b)) await S.assignTags({ paths: [b], add: extra.get(b) }); }
       }
-      const moved = new Set(pl.moves.map((m) => m[1]));
+      const moved = new Set(pl.moves.map((m) => m[1])); const went = (p) => (moved.has(p) ? doneTo.has(p) : !org.stop);
+      // marca a pessoa da pasta nos vídeos que ainda não tinham (em grupos com as mesmas pessoas)
+      const byWho = new Map(); for (const [p, l] of pl.marks) { org.done++; if (!went(p)) continue; const k = JSON.stringify(l); if (!byWho.has(k)) byWho.set(k, []); byWho.get(k).push(p); }
+      if (byWho.size) {
+        const tags = (await S.loadTags()).tags; const fresh = pl.neu.filter((n) => !tags[n]);
+        for (const [k, l] of byWho) run.marks.push(...l.map((p) => [p, JSON.parse(k)]));
+        run.people = fresh; await saveOrg();
+        for (const [k, l] of byWho) await S.assignTags({ paths: l, add: JSON.parse(k) });
+        for (const n of fresh) if (tags[n]) tags[n].person = true;
+        if (fresh.length) await S.saveTags();
+      }
       for (const [l, t] of pl.links) {
         org.done++;
-        if (moved.has(t) ? !doneTo.has(t) : org.stop) continue; // o vídeo não foi: sem atalho para ele
+        if (!went(t)) continue; // o vídeo não foi: sem atalho para ele
         try { await fsp.mkdir(path.dirname(absOf(l)), { recursive: true }); await S.writeLink(absOf(t), absOf(l)); run.links.push([l, t]); } catch (e) { errors.push(`Atalho de ${base(t)}: ${e.message}`); }
       }
       run.status = 'feito'; run.end = Date.now(); await saveOrg();
       await rmEmpty(run.dirs);
-      return { kind: 'organizar', moved: run.moves.length, links: run.links.length, stopped: org.stop, errors: errors.slice(0, 20), failed: errors.length };
+      return { kind: 'organizar', moved: run.moves.length, links: run.links.length, marks: run.marks.length, stopped: org.stop, errors: errors.slice(0, 20), failed: errors.length };
     });
   }
-  const lastRun = () => orgDb.runs.filter((r) => !r.undoneAt && (r.moves.length || r.links.length || r.unlinked.length)).pop();
+  const lastRun = () => orgDb.runs.filter((r) => !r.undoneAt && (r.moves.length || r.links.length || r.unlinked.length || (r.marks || []).length)).pop();
   async function undo(id) {
     const db = await loadOrg(); const run = lastRun();
     if (!run || run.id !== id) throw new HttpError(409, 'Só dá para desfazer a última organização');
@@ -697,6 +802,14 @@ module.exports = (S) => {
         run.undone = [...undone]; await saveOrg();
       }
       for (const [l, t] of run.unlinked) { const a = back.find((x) => x[0] === t); const tgt = a ? a[1] : t; if (await exists(absOf(tgt))) await S.writeLink(absOf(tgt), absOf(l)).catch(() => {}); }
+      if (!org.stop && (run.marks || []).length) {
+        const src = new Map(run.moves.map(([a, b]) => [b, a])); const by = new Map();
+        for (const [p, l] of run.marks) { const k = JSON.stringify(l); if (!by.has(k)) by.set(k, []); by.get(k).push(undone.has(p) ? src.get(p) : p); }
+        for (const [k, l] of by) await S.assignTags({ paths: l, remove: JSON.parse(k) });
+        // pessoas criadas só por causa das pastas saem, se ninguém mais as usou
+        const db2 = await S.loadTags(); const used = new Set(Object.values(db2.items).flat());
+        for (const n of run.people || []) if (db2.tags[n] && !used.has(n)) await S.editTag({ name: n, remove: true });
+      }
       await rmEmpty(run.dirs);
       if (!org.stop) run.undoneAt = Date.now();
       await saveOrg();
@@ -706,14 +819,16 @@ module.exports = (S) => {
   async function organizeStatus() {
     const db = await loadOrg(); const l = lastRun();
     return { running: org.running, what: org.what, done: org.done, total: org.total, error: org.error, result: org.result, cfg: db.cfg,
-      last: l ? { id: l.id, at: l.at, base: l.base, moves: l.moves.length, links: l.links.length } : null };
+      last: l ? { id: l.id, at: l.at, base: l.base, moves: l.moves.length, links: l.links.length, marks: (l.marks || []).length } : null };
   }
   async function organizeAction(action, b) {
     const db = await loadOrg();
     if (action === 'stop') { org.stop = true; return { ok: true }; }
     if (org.running) throw new HttpError(409, 'Já existe uma organização em andamento');
+    const list = (x) => (Array.isArray(x) ? x : []).map(String).slice(0, 5000);
+    if (action === 'detect') return detect({ base: String(b.base || '') });
     if (action === 'plan') {
-      db.cfg = { base: String(b.base || ''), scope: String(b.scope || ''), rule: b.rule === 'fav' ? 'fav' : 'mais', shortcuts: b.shortcuts !== false, skip: (Array.isArray(b.skip) ? b.skip : []).map(String).slice(0, 5000) };
+      db.cfg = { existing: b.existing !== false, mark: b.mark !== false, off: list(b.off), neu: list(b.neu), base: String(b.base || ''), scope: String(b.scope || ''), rule: b.rule === 'fav' ? 'fav' : 'mais', shortcuts: b.shortcuts !== false, skip: list(b.skip) };
       const r = await makePlan(db.cfg); await saveOrg(); return r;
     }
     if (action === 'apply') return applyPlan(String(b.id || ''));

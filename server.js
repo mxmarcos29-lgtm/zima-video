@@ -2738,7 +2738,7 @@ function checkAuth(req, res) {
 const manager = require('./manager')({
   ROOT, CACHE, DATA_DIR, TRASH_FILE, resolveSafe, relOf, typeOf, statSafe, exists, isLink, linkMap, writeLink, movedFrom, underRel, parentRel,
   getIndex, freshIndex, probe, storyboard, storyboardInfo, run, FFMPEG, loadTags, loadLabels, loadViews, loadFavorites, saveTags, saveLabels, saveViews, saveFavorites,
-  tagsOf, labelsOf, viewsOf, personFaces, relocate, mountRoot, fsAction, fsError, mountPoints, assignTags,
+  tagsOf, labelsOf, viewsOf, personFaces, relocate, mountRoot, fsAction, fsError, mountPoints, assignTags, editTag,
   watching: () => activeStreams > 0 || [...hlsJobs.values()].some((j) => j.proc),
   refresh: (dirs) => { for (const d of dirs) listCache.delete(d); indexBuiltAt = 0; },
 });
@@ -3060,7 +3060,7 @@ const server = http.createServer(async (req, res) => {
       case '/api/manager/folder': await requireAdminGet(req); return sendJSON(res, await manager.folder(relOf(resolveSafe(q.get('path') || ''))));
       case '/api/manager/items': await requireAdminGet(req); return sendJSON(res, await manager.items(q.get('kind') || 'people', q.get('tag')));
       case '/api/manager/dups': {
-        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, await manager.dups()); }
+        if (req.method === 'GET') { await requireAdminGet(req); return sendJSON(res, await manager.dups(q.get('tag') || '')); }
         await requireAdmin(req);
         return sendJSON(res, await manager.dupAction(q.get('action'), await readBody(req, 8 * 1024 * 1024)));
       }
