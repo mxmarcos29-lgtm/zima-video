@@ -197,6 +197,35 @@ Menu lateral → **Gerenciador** (ou menu ⋮), no modo administrador.
   - Só move dentro do mesmo disco. Arquivos sem pessoa marcada ficam onde estão; legendas vão junto com o vídeo.
   - Se o NAS desligar no meio, ao ligar o app confere o que já tinha sido movido e dá para desfazer.
 
+## Na televisão
+
+O endereço **`http://IP-DO-NAS:8096/tv`** abre uma interface feita para controle remoto (setas, OK e Voltar): continuar assistindo, favoritos, pessoas, tags, pastas, busca com teclado na tela e player com legendas, áudio, qualidade e velocidade. Ela só lê: mover, apagar e outras funções de administrador ficam no computador e no celular. O ponto em que cada vídeo parou é guardado na própria TV.
+
+| Tecla | Na lista | No vídeo |
+|---|---|---|
+| Setas | andar; esquerda no começo da linha abre o menu | esquerda/direita pulam 10 s (segure para ir mais rápido) |
+| OK | abrir | pausar ou continuar |
+| Segurar OK | opções (favorito, abrir a pasta, tirar de "Continuar assistindo") | |
+| Voltar | tela anterior | sair do vídeo |
+
+### Android TV / Google TV (APK)
+
+1. Na TV, instale o **Downloader** (by AFTVnews) pela Play Store e, quando pedir, permita que ele instale apps desconhecidos.
+2. Abra o Downloader, digite `http://IP-DO-NAS:8096/tv.apk` e confirme a instalação.
+3. Abra o **Zima Video**. Ele procura o NAS na rede; se não achar, digite o endereço que você usa no computador.
+
+Com `AUTH_USER`/`AUTH_PASS` ligados, o Downloader pode não conseguir baixar: nesse caso, copie o arquivo [`public/zima-video-tv.apk`](public/zima-video-tv.apk) num pendrive ou instale por `adb install`. A interface vem do NAS, então atualizar o contêiner já atualiza a TV; só reinstale o APK quando o próprio app mudar.
+
+O app não está na Play Store nem registrado no Google. Se a TV bloquear a instalação por "desenvolvedor não verificado", use `adb install` ou a opção de permitir desenvolvedores não verificados nas Opções do desenvolvedor.
+
+### Samsung (e outras TVs com navegador)
+
+TVs Samsung não instalam APK. Abra o app **Internet**, digite `http://IP-DO-NAS:8096/tv` e salve nos favoritos. Funciona com o ponteiro do navegador (encostar na borda da tela rola a lista) e com as setas. Se algum vídeo engasgar ou não abrir, escolha uma qualidade menor no player: o NAS converte enquanto toca.
+
+### Montar o APK
+
+O código fica em `android-tv/` e `android-tv/build.sh` monta sem Android Studio. A chave de assinatura não está no repositório; guarde a sua, porque um APK assinado com outra chave só instala depois de desinstalar o anterior.
+
 ## Compressor (deixar vídeos menores sem bagunçar)
 
 Modo administrador → ⋮ de uma pasta ou vídeo → **Comprimir…**, o botão de compressão na barra de seleção, ou menu ⋮ → **Compressor**.

@@ -56,7 +56,7 @@ for (const [t, list] of Object.entries(EXT)) for (const e of list) TYPE_BY_EXT[e
 
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
-  json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
+  json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webmanifest: 'application/manifest+json', apk: 'application/vnd.android.package-archive',
   mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', ogv: 'video/ogg', mkv: 'video/x-matroska',
   avi: 'video/x-msvideo', ts: 'video/mp2t', m2ts: 'video/mp2t', mts: 'video/mp2t', mpg: 'video/mpeg', mpeg: 'video/mpeg',
   wmv: 'video/x-ms-wmv', flv: 'video/x-flv', '3gp': 'video/3gpp',
@@ -991,8 +991,9 @@ async function storyboard(abs, { bg = false, wait = true } = {}) {
     await fsp.mkdir(tmp, { recursive: true });
     try {
       await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-skip_frame', 'nokey', '-i', abs, '-map', '0:v:0', '-an', '-sn',
-        '-vf', `fps=1/${interval.toFixed(3)},scale=${SB.w}:${SB.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${SB.w}:${SB.h}:(ow-iw)/2:(oh-ih)/2,tile=${SB.cols}x${SB.rows}`,
-        '-q:v', '5', '-y', path.join(tmp, 'sb_%d.jpg')], { timeout: 15 * 60000, bg, tag: 'sb:' + key });
+        '-vf', `fps=1/${interval.toFixed(3)},scale=${SB.w}:${SB.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${SB.w}:${SB.h}:(ow-iw)/2:(oh-ih)/2,tpad=stop_mode=clone:stop=240,tile=${SB.cols}x${SB.rows}`,
+        // o trecho depois do último quadro-chave repete o último quadro (antes a prévia do fim do vídeo ficava preta)
+        '-frames:v', String(Math.ceil(Math.ceil(info.duration / interval) / (SB.cols * SB.rows))), '-q:v', '5', '-y', path.join(tmp, 'sb_%d.jpg')], { timeout: 15 * 60000, bg, tag: 'sb:' + key });
       const sheets = (await fsp.readdir(tmp)).filter((n) => /^sb_\d+\.jpg$/.test(n)).length;
       if (!sheets) throw new Error('sem quadros');
       const m = { ready: true, interval, count: Math.ceil(info.duration / interval), sheets, ...SB, v: key.slice(0, 12) };
@@ -2693,7 +2694,9 @@ function compressedAsset(abs, st) {
 
 async function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
-  if (rel === '/' || !path.extname(rel)) rel = '/index.html';
+  if (/^\/tv\/?$/i.test(rel)) rel = '/tv.html'; // interface para TV (controle remoto)
+  else if (/^\/tv\.apk$/i.test(rel)) rel = '/zima-video-tv.apk'; // endereço curto para digitar na TV
+  else if (rel === '/' || !path.extname(rel)) rel = '/index.html';
   const abs = path.resolve(PUBLIC, '.' + path.posix.normalize(rel));
   if (!abs.startsWith(PUBLIC + path.sep)) throw new HttpError(403, 'Proibido');
   const st = await statSafe(abs);

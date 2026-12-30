@@ -312,3 +312,22 @@ test('atualização do ajudante: pede o código, e o pacote bate com a lista de 
   if (py.error) return; // sem Python nesta máquina
   assert.equal(py.status, 0, py.stdout + py.stderr);
 });
+
+test('TV: /tv abre a interface de controle remoto, o APK tem o tipo certo e tudo fica atrás da senha', async () => {
+  for (const p of ['/tv', '/tv/', '/TV']) {
+    const r = await req(p); assert.equal(r.status, 200, p); assert.match(r.headers['content-type'], /text\/html/); assert.match(r.body.toString(), /src="\/tv\.js"/, p);
+  }
+  assert.doesNotMatch((await req('/outra')).body.toString(), /src="\/tv\.js"/); // as outras páginas continuam no app normal
+  const apk = await req('/tv.apk');
+  assert.equal(apk.status, 200); assert.equal(apk.headers['content-type'], 'application/vnd.android.package-archive');
+  assert.equal(apk.body.subarray(0, 2).toString(), 'PK'); assert.deepEqual(apk.body, (await req('/zima-video-tv.apk')).body);
+  assert.equal((await req('/tv', { auth: false })).status, 401);
+});
+
+test('TV: o código roda em navegador antigo de TV (sem recursos que o Chromium 47 não entende)', () => {
+  const dir = path.join(__dirname, '..', 'public');
+  const js = fs.readFileSync(path.join(dir, 'tv.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  for (const [nome, re] of [['=>', /=>/], ['let/const', /\b(let|const)\s+[\w{[]/], ['async', /\basync\b/], ['?.', /\?\.[a-z(]/i], ['crase', /`/]]) assert.doesNotMatch(js, re, nome);
+  const css = fs.readFileSync(path.join(dir, 'tv.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(css, /\b(gap|inset|aspect-ratio):|var\(|clamp\(|color-mix/);
+});

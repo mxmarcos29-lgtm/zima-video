@@ -8,3 +8,7 @@ worker/historico.json
 worker/zima.ico
 worker/zima.ico.versao
 worker/.atualizacao/
+android-tv/build/
+*.p12
+*.jks
+*.keystore

@@ -114,6 +114,16 @@ function appearanceMenu(back) {
   });
 }
 
+function tvMenu(back) {
+  Sheet.open((b) => {
+    Sheet.header(b, 'Usar na TV', back);
+    const at = esc(location.host);
+    b.appendChild(el('div', 'sheet-note', `<b>Android TV / Google TV</b><br>Na TV, instale o app <b>Downloader</b> pela loja, abra e digite <b>${at}/tv.apk</b>. Ao abrir, o Zima Video acha o NAS sozinho.<br><br>`
+      + `<b>Samsung</b> (e outras TVs)<br>Abra o navegador <b>Internet</b> da TV e digite <b>${at}/tv</b>. Salve nos favoritos para não digitar de novo.`));
+    Sheet.row(b, { ico: 'eye', label: 'Ver a interface da TV aqui', onClick: () => { Sheet.close(); window.open('/tv', '_blank'); } });
+    Sheet.row(b, { ico: 'download', label: 'Baixar o APK para Android TV', onClick: () => { Sheet.close(); location.href = '/zima-video-tv.apk'; } });
+  });
+}
 function shortcutsModal(back) {
   Sheet.open((b) => {
     Sheet.header(b, 'Atalhos de teclado', back);
@@ -926,6 +936,7 @@ function browserMenu() {
     Sheet.row(b, { ico: prefs.view === 'grid' ? 'list' : 'grid', label: prefs.view === 'grid' ? 'Ver em lista' : 'Ver em grade', onClick: () => { toggleView(); Sheet.close(); } });
     Sheet.row(b, { ico: 'refresh', label: 'Atualizar pasta', onClick: () => { Sheet.close(); B.load(B.path, false); } });
     Sheet.row(b, { ico: 'hq', label: 'Cor estável do vídeo', value: COLOR_MODES[prefs.colorFix || 'off'], chevron: true, onClick: () => colorMenu(browserMenu) });
+    Sheet.row(b, { ico: 'video', label: 'Usar na TV', chevron: true, onClick: () => tvMenu(browserMenu) });
     Sheet.row(b, { ico: 'help', label: 'Atalhos de teclado', chevron: true, onClick: () => shortcutsModal(browserMenu) });
     // andamento da preparação de miniaturas/prévias em segundo plano
     const pg = el('div', 'sheet-note hidden'); b.appendChild(pg);
